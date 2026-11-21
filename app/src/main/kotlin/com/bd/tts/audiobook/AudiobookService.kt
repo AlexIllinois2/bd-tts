@@ -54,6 +54,7 @@ class AudiobookService : Service() {
         const val ACTION_SEEK = "com.bd.tts.audiobook.SEEK"
         const val EXTRA_BOOK = "book"
         const val EXTRA_LINE = "line"          // 0 基行号；-1 = 按记忆续播
+        const val EXTRA_SENTENCE = "sentence"  // 0 基行内句号；-1 = 该行最后一句
 
         private const val CHANNEL_ID = "bd_audiobook"
         private const val NOTIF_ID = 2001
@@ -71,10 +72,14 @@ class AudiobookService : Service() {
          */
         private const val PREFETCH_QUEUE_SIZE = 8
 
-        /** line < 0 表示按记忆的位置续播。 */
-        fun play(c: Context, bookId: String, line: Int = -1) {
+        /**
+         * line < 0 表示按记忆的位置续播（此时 sentence 被忽略）。
+         * sentence >= 0 为行内 0 基句号，-1 表示从该行最后一句开始。
+         */
+        fun play(c: Context, bookId: String, line: Int = -1, sentence: Int = 0) {
             start(c, Intent(c, AudiobookService::class.java).setAction(ACTION_PLAY)
-                .putExtra(EXTRA_BOOK, bookId).putExtra(EXTRA_LINE, line))
+                .putExtra(EXTRA_BOOK, bookId).putExtra(EXTRA_LINE, line)
+                .putExtra(EXTRA_SENTENCE, sentence))
         }
 
         fun control(c: Context, action: String) {
@@ -87,10 +92,10 @@ class AudiobookService : Service() {
         fun prev(c: Context) = control(c, ACTION_PREV)
         fun next(c: Context) = control(c, ACTION_NEXT)
 
-        /** 按 0 基行号跳转。 */
-        fun seek(c: Context, line: Int) {
+        /** 按行跳转（进度条 / 跳行对话框用），从该行第 sentence 句开始；sentence = -1 表示末句。 */
+        fun seek(c: Context, line: Int, sentence: Int = 0) {
             start(c, Intent(c, AudiobookService::class.java).setAction(ACTION_SEEK)
-                .putExtra(EXTRA_LINE, line))
+                .putExtra(EXTRA_LINE, line).putExtra(EXTRA_SENTENCE, sentence))
         }
 
         private fun start(c: Context, i: Intent) {
@@ -106,6 +111,7 @@ class AudiobookService : Service() {
     @Volatile private var paused = false
     @Volatile private var bookId = ""
     @Volatile private var lineIndex = 0        // 当前朗读行的 0 基行号
+    @Volatile private var sentenceIndex = 0    // 当前朗读行的行内 0 基句号
     @Volatile private var lineCount = 0        // 全书总行数
     @Volatile private var byteOffset = 0L      // 当前朗读行的行首字节偏移（定位用）
     @Volatile private var fileSize = 0L        // 文件总字节数
@@ -160,7 +166,7 @@ class AudiobookService : Service() {
                 override fun onStop() { stopPlayback() }
                 override fun onSkipToNext() { seekRelative(1) }
                 override fun onSkipToPrevious() { seekRelative(-1) }
-                override fun onSeekTo(pos: Long) { seekTo(pos.toInt()) }
+                override fun onSeekTo(pos: Long) { seekTo(pos.toInt(), 0) }
             })
         }
     }
@@ -178,11 +184,16 @@ class AudiobookService : Service() {
                     AudiobookState.update { it.copy(message = "请先添加并选择一本听书") }
                 } else {
                     val line = intent?.getIntExtra(EXTRA_LINE, -1) ?: -1
+                    val sentence = intent?.getIntExtra(EXTRA_SENTENCE, 0) ?: 0
                     if (id == bookId && line < 0 && worker?.isAlive == true) resumePlayback()
-                    else startBook(id, line, pausedAtStart = false)
+                    else startBook(id, line, sentence, pausedAtStart = false)
                 }
             }
-            ACTION_SEEK -> seekTo(intent?.getIntExtra(EXTRA_LINE, 0) ?: 0)
+            ACTION_SEEK -> {
+                val line = intent?.getIntExtra(EXTRA_LINE, 0) ?: 0
+                val sentence = intent?.getIntExtra(EXTRA_SENTENCE, 0) ?: 0
+                seekTo(line, sentence)
+            }
             ACTION_PAUSE -> pausePlayback()
             ACTION_RESUME -> resumePlayback()
             ACTION_TOGGLE -> if (paused) resumePlayback() else pausePlayback()
@@ -196,7 +207,9 @@ class AudiobookService : Service() {
 
     // --------------------------------------------------------------- 播放控制
 
-    private fun startBook(id: String, requestedLine: Int, pausedAtStart: Boolean) {
+    private fun startBook(
+        id: String, requestedLine: Int, requestedSentence: Int, pausedAtStart: Boolean
+    ) {
         val book = TtsBooks.get(this, id)
         if (book == null) {
             AudiobookState.update { it.copy(message = "听书文件已从书架移除，请重新添加") }
@@ -205,6 +218,10 @@ class AudiobookService : Service() {
         bookId = id
         BookPrefs.setLastBook(this, id)
         bookModeLeaving = false
+        // 显式定位（非续播 / 非"末句"）时立即推进游标，保证快速连按上下句能逐句累加；
+        // 否则要等 producer 起来才更新，连按会丢事件。续播 / 末句由 producer 算出后回填。
+        if (requestedLine >= 0) lineIndex = requestedLine
+        if (requestedSentence >= 0) sentenceIndex = requestedSentence
         val g = gen.incrementAndGet()
         clearPrefetch()
         lastPublishedLine = -1L
@@ -215,7 +232,10 @@ class AudiobookService : Service() {
         val q = ArrayBlockingQueue<ReadyPcm>(PREFETCH_QUEUE_SIZE)
         queue = q
         seqCounter.set(0)
-        val prod = Thread({ produceBook(g, id, requestedLine) }, "bd-audiobook-producer-$g")
+        val prod = Thread(
+            { produceBook(g, id, requestedLine, requestedSentence) },
+            "bd-audiobook-producer-$g"
+        )
             .apply { isDaemon = true }
         producer = prod
         prod.start()
@@ -227,7 +247,8 @@ class AudiobookService : Service() {
                 bookId = id, bookName = book.name,
                 line = if (requestedLine < 0) it.line else requestedLine,
                 lineCount = book.lines,
-                sizeBytes = book.bytes, sentence = 0, sentenceCount = 0,
+                sizeBytes = book.bytes,
+                sentence = maxOf(0, requestedSentence), sentenceCount = 0,
                 fraction = 0f, lineText = "",
                 playing = !pausedAtStart, preparing = !pausedAtStart, message = ""
             )
@@ -243,10 +264,14 @@ class AudiobookService : Service() {
      */
     private class BookCursor(
         private val service: AudiobookService,
+        private val g: Int,
         private val reader: TtsBookReader,
-        startLine: Int
+        startLine: Int,
+        startSentence: Int = 0
     ) {
         private var line = startLine.coerceAtLeast(0)  // 下一个要读的物理行号（0 基）
+        // 起始句只作用于第一处可读行；startSentence < 0 表示"最后一句"。
+        private var pendingSentence = startSentence
         // 行号 → 行首偏移由 C/JNI 现算；越界（/-1）则直接走到 EOF。
         private var cursor = TtsBooks.lineOffset(reader, line).let { off ->
             if (off >= 0) off else reader.fileSize
@@ -258,9 +283,53 @@ class AudiobookService : Service() {
         private var chunks: List<String> = emptyList()
         private var chunk = 0
         private var currentDisplay = ""   // 当前行去注音显示文本
+        private var reportedStart = false  // 起始句是否已回填给 service
 
         init {
-            advanceToReadableLine()
+            // "上一句"跨行时 startSentence = -1：必须从起始行往前找可读行的末句。
+            // 若图省事让 advanceToReadableLine 往后找，遇到空行 / 注释行就会落到当前行末句，
+            // 表现为按"上一句"却前进。
+            if (startSentence < 0) findPreviousReadableEnd() else advanceToReadableLine()
+        }
+
+        /** 仅首次解析出可读行时回填起始句，避免后续顺序推进覆盖用户正在听的位置。 */
+        private fun reportStartOnce(line: Int, sentence: Int) {
+            if (reportedStart) return
+            reportedStart = true
+            service.onCursorStart(g, line, sentence)
+        }
+
+        /**
+         * prev 跨行专用：从 startLine 向前找最近的可读行，停在其最后一句。
+         * reader 无状态（每次显式 seek），往前读只读本行，不扫描全书。
+         */
+        private fun findPreviousReadableEnd(): Boolean {
+            var off = TtsBooks.lineOffset(reader, startLine.coerceAtLeast(0))
+            if (off < 0) off = reader.fileSize   // 起始行越界：从 EOF 往前找
+            while (true) {
+                if (off >= reader.fileSize && off > 0) {
+                    off = reader.previousLineStart(reader.fileSize) ?: return false
+                }
+                val lr = reader.readLineAt(off) ?: return false
+                val raw = lr.text.trim()
+                if (raw.isNotEmpty() && !raw.startsWith("#")) {
+                    val ss = AudiobookText.sentences(lr.text)
+                    val thisLine = TtsBooks.lineOf(reader, off).let { if (it >= 0) it else currentLine }
+                    current = lr
+                    currentLine = thisLine
+                    currentDisplay = AudiobookText.display(lr.text, 20000)
+                    sentences = ss
+                    sentence = maxOf(0, ss.size - 1)
+                    chunks = if (ss.isEmpty()) emptyList() else AudiobookText.chunks(ss[sentence])
+                    chunk = 0
+                    cursor = lr.next
+                    line = thisLine + 1
+                    pendingSentence = 0
+                    reportStartOnce(thisLine, sentence)
+                    return true
+                }
+                off = reader.previousLineStart(off) ?: return false
+            }
         }
 
         /** 顺序读行直到遇到可朗读行；null 表示读完。空行 / 注释行也占行号。 */
@@ -276,9 +345,17 @@ class AudiobookService : Service() {
                 currentLine = thisLine
                 currentDisplay = AudiobookText.display(lr.text, 20000)
                 sentences = AudiobookText.sentences(lr.text)
-                sentence = 0
-                chunks = if (sentences.isEmpty()) emptyList() else AudiobookText.chunks(sentences[0])
+                // 起始句（含末句）只应用一次；后续行从首句开始。
+                val want = pendingSentence
+                pendingSentence = 0
+                sentence = if (want < 0) maxOf(0, sentences.size - 1)
+                           else want.coerceIn(0, maxOf(0, sentences.size - 1))
+                chunks = if (sentences.isEmpty()) emptyList()
+                         else AudiobookText.chunks(sentences[sentence])
                 chunk = 0
+                // 起始句解析完成（含"末句"）后立刻回填，连按上下句才能基于真实句号累加，
+                // 不必等合成完成后的首个 PlayUnit 出队。只回填一次。
+                reportStartOnce(thisLine, sentence)
                 return true
             }
         }
@@ -311,6 +388,14 @@ class AudiobookService : Service() {
         }
     }
 
+    /** 把当前朗读句回填到游标与 UI，供连按切换 / 续播落盘使用（producer 线程调用）。 */
+    private fun onCursorStart(g: Int, line: Int, sentence: Int) {
+        if (g != gen.get()) return   // 旧 producer 的解析结果不污染新一次定位
+        lineIndex = line
+        sentenceIndex = sentence
+        AudiobookState.update { it.copy(line = line, sentence = sentence) }
+    }
+
     /** 把当前行的显示文本发布给 UI（由 worker 在实际播放该行时调用，与声音同步）。 */
     private fun publishLineText(text: String) {
         AudiobookState.update { it.copy(lineText = text) }
@@ -327,9 +412,9 @@ class AudiobookService : Service() {
      * 若恰好卡在引擎里，合成完发现代数变了就丢弃，不会污染新队列。
      * 无论正常读完还是失败，都会入队一个哨兵唤醒 worker（代数已变 / 被中断时除外）。
      */
-    private fun produceBook(g: Int, id: String, requestedLine: Int) {
+    private fun produceBook(g: Int, id: String, requestedLine: Int, requestedSentence: Int) {
         try {
-            produceIntoQueue(g, id, requestedLine)
+            produceIntoQueue(g, id, requestedLine, requestedSentence)
         } finally {
             if (g == gen.get() && !Thread.currentThread().isInterrupted) {
                 try {
@@ -340,7 +425,9 @@ class AudiobookService : Service() {
         }
     }
 
-    private fun produceIntoQueue(g: Int, id: String, requestedLine: Int) {
+    private fun produceIntoQueue(
+        g: Int, id: String, requestedLine: Int, requestedSentence: Int
+    ) {
         // 整段朗读期间切到「无规则」：发音只由 .tts 的 [[字词|拼音]] 决定。
         // 只切换一次，连续合成不会反复重建引擎；停止时再切回用户规则。
         // 放在 producer 线程：停 daemon 可能要等它退出，别卡住主线程。
@@ -384,17 +471,25 @@ class AudiobookService : Service() {
         }
         lineCount = total
         var start = requestedLine
-        if (start < 0) start = BookPrefs.position(this, id)   // 恒定续播；重听跳第 1 行
+        var startSentence = requestedSentence
+        if (start < 0) {
+            start = BookPrefs.position(this, id)          // 恒定续播；重听跳第 1 行
+            startSentence = BookPrefs.sentencePosition(this, id)
+        }
         start = start.coerceIn(0, maxOf(0, total - 1))
         lineIndex = start
+        sentenceIndex = maxOf(0, startSentence)
         val startOffset = TtsBooks.lineOffset(reader, start)
         byteOffset = if (startOffset >= 0) startOffset else 0L
-        savePositionIfDue(force = true)
+        if (startSentence >= 0) savePositionIfDue(force = true)
         AudiobookState.update {
-            it.copy(lineCount = total, line = start, sizeBytes = fileSize, byteOffset = byteOffset)
+            it.copy(
+                lineCount = total, line = start, sizeBytes = fileSize, byteOffset = byteOffset,
+                sentence = sentenceIndex
+            )
         }
 
-        val cursor = BookCursor(this, reader, start)
+        val cursor = BookCursor(this, g, reader, start, startSentence)
         val q = queue ?: return
         while (g == gen.get() && !Thread.currentThread().isInterrupted) {
             val unit = cursor.next() ?: break
@@ -427,6 +522,7 @@ class AudiobookService : Service() {
             val unit = ready.unit
             if (unit.seq < 0) break   // 结束哨兵：读完或 producer 失败
             lineIndex = unit.line
+            sentenceIndex = unit.sentence
             byteOffset = unit.lineStart
             savePositionIfDue()
             if (unit.lineStart != lastPublishedLine) {
@@ -496,7 +592,7 @@ class AudiobookService : Service() {
         lastSaveMs = now
         val id = bookId
         if (id.isNotBlank() && lineCount > 0)
-            BookPrefs.savePosition(this, id, lineIndex, lineCount)
+            BookPrefs.savePosition(this, id, lineIndex, sentenceIndex, lineCount)
     }
 
     /** WRITE_NON_BLOCKING + 显式 pause：暂停和拖动能在片段内部立即生效。 */
@@ -602,7 +698,7 @@ class AudiobookService : Service() {
     private fun resumePlayback() {
         if (bookId.isBlank()) return
         if (worker?.isAlive != true) {
-            startBook(bookId, -1, pausedAtStart = false)
+            startBook(bookId, -1, 0, pausedAtStart = false)
             return
         }
         synchronized(lock) { paused = false; lock.notifyAll() }
@@ -612,22 +708,40 @@ class AudiobookService : Service() {
         updateNotification()
     }
 
-    private fun seekTo(line: Int) {
+    private fun seekTo(line: Int, sentence: Int = 0) {
         val id = bookId
         if (id.isBlank()) {
-            AudiobookState.update { it.copy(line = line.coerceAtLeast(0), fraction = 0f) }
+            AudiobookState.update {
+                it.copy(line = line.coerceAtLeast(0), sentence = maxOf(0, sentence), fraction = 0f)
+            }
             return
         }
         val target = line.coerceIn(0, maxOf(0, lineCount - 1))
         val wasPaused = paused
         savePositionIfDue(force = true)
-        startBook(id, target, pausedAtStart = wasPaused)
+        startBook(id, target, sentence, pausedAtStart = wasPaused)
         updateNotification()
     }
 
+    /**
+     * 前后切换只走「句」：同行内前后句；到行首 / 行尾再跨到相邻行的末句 / 首句。
+     * sentenceCount / sentenceIndex 与 lineIndex 由 worker 在同一次状态更新里写入，
+     * 因此这里读到的是"正在出声的那一句"，而非 producer 已领先预合成的句。
+     */
     private fun seekRelative(delta: Int) {
         if (bookId.isBlank()) return
-        seekTo(lineIndex + delta)
+        val count = AudiobookState.ui.value.sentenceCount
+        val cur = sentenceIndex.coerceAtLeast(0)
+        val total = lineCount
+        if (delta > 0) {
+            if (count > 0 && cur + 1 < count) seekTo(lineIndex, cur + 1)       // 同行下一句
+            else if (total > 0 && lineIndex >= total - 1) return               // 全书末句：不动
+            else seekTo(lineIndex + 1, 0)                                      // 下一行首句
+        } else {
+            if (cur > 0) seekTo(lineIndex, cur - 1)                            // 同行上一句
+            else if (lineIndex <= 0) return                                    // 全书首句：不动
+            else seekTo(lineIndex - 1, -1)                                     // 上一行末句
+        }
     }
 
     private fun stopPlayback(clearBook: Boolean = true, message: String = "已停止") {
@@ -661,7 +775,7 @@ class AudiobookService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val ch = NotificationChannel(CHANNEL_ID, "听书播放", NotificationManager.IMPORTANCE_LOW)
-                ch.description = "听书进度、播放 / 暂停与上下行控制"
+                ch.description = "听书进度、播放 / 暂停与上下句控制"
                 nm.createNotificationChannel(ch)
             }
         }
@@ -716,9 +830,9 @@ class AudiobookService : Service() {
             .setStyle(Notification.MediaStyle()
                 .setMediaSession(session?.sessionToken)
                 .setShowActionsInCompactView(0, 1, 2))
-        b.addAction(act(android.R.drawable.ic_media_previous, "上一行", ACTION_PREV))
+        b.addAction(act(android.R.drawable.ic_media_previous, "上一句", ACTION_PREV))
         b.addAction(act(playIcon, if (ui.playing) "暂停" else "播放", ACTION_TOGGLE))
-        b.addAction(act(android.R.drawable.ic_media_next, "下一行", ACTION_NEXT))
+        b.addAction(act(android.R.drawable.ic_media_next, "下一句", ACTION_NEXT))
         b.addAction(act(android.R.drawable.ic_menu_close_clear_cancel, "停止", ACTION_STOP))
         return b.build()
     }

@@ -71,7 +71,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 听书页：书架（导入 / 删除）+ 播放器（续播 / 暂停 / 上下行 / 拖进度 / 跳行）+ 位置记忆。
+ * 听书页：书架（导入 / 删除）+ 播放器（续播 / 暂停 / 上下句 / 拖进度 / 跳行）+ 位置记忆。
  * .tts 格式说明见 docs/AUDIOBOOK_TTS_FORMAT.md。
  *
  * 无索引：添加瞬时完成，总行数由 C/JNI 在后台数一次记下来；书架 / 进度 / 跳转
@@ -214,7 +214,7 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
         if (selected.isBlank()) return
         if (lineCount <= 0) { toast("总行数未知，无法定位"); return }
         val target = line.coerceIn(0, lineCount - 1)
-        BookPrefs.savePosition(ctx, selected, target, lineCount)
+        BookPrefs.savePosition(ctx, selected, target, 0, lineCount)
         positions = positions + (selected to target)
         slider = target.toFloat() / lineCount
         if (live) AudiobookService.seek(ctx, target)
@@ -332,7 +332,7 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
                     ) {
                         IconButton(onClick = { AudiobookService.prev(ctx) },
                             enabled = live) {
-                            Icon(Icons.Default.SkipPrevious, "上一行")
+                            Icon(Icons.Default.SkipPrevious, "上一句")
                         }
                         IconButton(onClick = {
                             when {
@@ -351,7 +351,7 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
                         }
                         IconButton(onClick = { AudiobookService.next(ctx) },
                             enabled = live) {
-                            Icon(Icons.Default.SkipNext, "下一行")
+                            Icon(Icons.Default.SkipNext, "下一句")
                         }
                         IconButton(onClick = { AudiobookService.stop(ctx) },
                             enabled = live) {
