@@ -3,6 +3,7 @@ package com.bd.tts.engine;
 import android.content.Context;
 import android.util.Log;
 
+import com.bd.tts.frontend.TextFrontend;
 import com.bd.tts.rules.RuleManager;
 import com.bd.tts.sound.SoundProfile;
 import com.bd.tts.sound.SoundProfiles;
@@ -41,6 +42,9 @@ public final class EngineController {
 
     private EngineController(Context c) {
         app = c.getApplicationContext();
+        // 注音前端（../txt 移植）：后台启动内嵌 Python + 装词典，就绪后立即经
+        // applyRules 下发增量规则；就绪前合成按原文兜底。
+        TextFrontend.warmup(app, this::applyRulesQuiet);
         // 上次进程死在 native 里时 inflight 来不及清除：据此禁用进程内后端，
         // 避免每次点「合成并播放」都把整个 app 干掉（SIGSEGV 不是 Java 异常，兜不住）。
         Prefs p = Prefs.get(app);
@@ -76,9 +80,22 @@ public final class EngineController {
 
     private static final String TAG = "EngineController";
 
-    /** 按当前场景选择规则内容：听书走「无规则」，其余走用户三份规则的合并结果。 */
+    /** 按当前场景选择规则内容：引擎恒为空规则（发音由前端接管）；
+        merged 规则作为注音前端的增量输入，听书模式 / 规则总开关关闭时不启用。 */
     private RuleManager.Report applyRules() throws Exception {
-        return RuleManager.apply(app, bookMode);
+        RuleManager.Report rep = RuleManager.apply(app, bookMode);
+        TextFrontend.setRules(app, !bookMode && !rep.disabled,
+                RuleManager.mergedFile(app).getAbsolutePath());
+        return rep;
+    }
+
+    /** warmup 就绪回调（后台线程）：第一时间把 merged 规则喂给前端。 */
+    private void applyRulesQuiet() {
+        try {
+            applyRules();
+        } catch (Throwable t) {
+            Log.w(TAG, "前端增量规则初始化失败（下次合成重试）：" + t.getMessage());
+        }
     }
 
     /**
@@ -277,6 +294,10 @@ public final class EngineController {
 
     private byte[] doSynthesize(String text, int speed, int pitch, int volume,
                                 List<EngineOption> options) throws Exception {
+        // 注音前端（../txt 移植）：裸文本先转成 [[字词|pin1]] 全注音。已注音片段 /
+        // SSML 原样放行；前端未就绪或失败返回 null，按原文走引擎自带 g2p + 规则。
+        String annotated = TextFrontend.annotate(app, text);
+        if (annotated != null) text = annotated;
         // 内联拼音 [[词|pin1 yin1]] → SSML phoneme；调用方直接传 <speak> 也放行。
         PinyinInline.Result py = PinyinInline.convert(text);
         if (py.ssml) {
@@ -374,6 +395,11 @@ public final class EngineController {
         SoundProfile p = profile == null ? SoundProfiles.active(app) : profile;
         List<EngineOption> opts = p.toOptions();
         int speed = p.speedFor(ratePercent);
+        // 注音前端：同 doSynthesize，先转全注音再进 PinyinInline / 兜底路径。
+        // （synthesizeStream 之后的 fallback 会进 doSynthesize，那里再调一次无害：
+        // 全注音文本在适配层走无汉字快速直通。）
+        String annotated = TextFrontend.annotate(app, text);
+        if (annotated != null) text = annotated;
         // host2 流式路径不经过 synthesizeInternal，内联拼音在这里先转换一次；
         // 兜底再进 synthesizeInternal 时 <speak> 前缀直通，选项键替换不重复。
         PinyinInline.Result py = PinyinInline.convert(text);

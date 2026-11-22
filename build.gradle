@@ -3,4 +3,7 @@ plugins {
     id 'com.android.application' version '8.13.2' apply false
     id 'org.jetbrains.kotlin.android' version '2.3.10' apply false
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.10' apply false
+    // 注音前端（../txt 移植）：内嵌 CPython 跑 jieba/pypinyin 注音管线。
+    // 17.2 官方兼容 AGP 7.3~9.5、Python 3.10~3.14、minSdk 24+。
+    id 'com.chaquo.python' version '17.2.0' apply false
 }

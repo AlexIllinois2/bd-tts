@@ -24,6 +24,11 @@ public final class RuleManager {
     public static File userFile(Context c)     { return new File(dir(c), "user_rules.txt"); }
     public static File mergedFile(Context c)   { return new File(dir(c), "merged_unified_rule.txt"); }
 
+    /** 外挂 py 规则的物化产物（TextFrontend.extraRulesPath 的首选路径）。 */
+    public static File frontendExtraFile(Context c) {
+        return new File(dir(c), "frontend_extra.py");
+    }
+
     private static final String USER_HEADER =
             "# 用户自定义发音规则（优先级最高）\n" +
             "# 格式：字词<Tab>读音<Tab>条件...<Tab># 注释    例：行\thang2\tTEXT(雪中悍刀(行))\n" +
@@ -77,8 +82,9 @@ public final class RuleManager {
     }
 
     public static final String NO_RULES_SHA = "audiobook-no-rules";
-    /** 听书专用：注释-only 的规则文件，引擎加载后等于没有任何发音规则。 */
-    private static final String NO_RULES_TEXT =
+    /** 听书专用：注释-only 的规则文件，引擎加载后等于没有任何发音规则。
+        引擎恒为空规则（发音全交给前端），host2 两处也需要它写 rig 侧资源，故 public。 */
+    public static final String NO_RULES_TEXT =
             "# 听书模式：不使用任何规则文件，发音完全由 .tts 中的 [[字词|拼音]] 决定\n";
 
     public static final class Report {
@@ -94,70 +100,103 @@ public final class RuleManager {
             this.disabled = disabled; this.sourceCount = sourceCount;
         }
         public String summary() {
-            if (disabled) return "规则已整体禁用（短路）· 各规则文件开关保持不变";
-            return Rules.summary(result) + " · 规则文件 " + sourceCount + " 份"
-                    + "  sha=" + sha.substring(0, Math.min(12, sha.length()));
+            if (disabled) return "规则已整体禁用（短路）· 引擎恒为空规则";
+            return Rules.summary(result) + " → 注音前端增量 · 引擎空规则"
+                    + " · 规则文件 " + sourceCount + " 份";
         }
     }
 
-    /** 合并「N 份规则文件 + 上游 + vendor」→ 原子写到引擎真正读的路径。 */
+    /** 合并「N 份规则文件 + 上游 + vendor」→ merged 文件给前端，引擎恒为空规则。 */
     public static synchronized Report apply(Context c) throws Exception {
         return apply(c, false);
     }
 
     /**
-     * noRules=true 时只写一份「无规则」内容到引擎规则路径，**不读取、不改动**用户的
-     * 三份规则文件及其开关；听书用它保证发音只来自 .tts 里的内联注音。
+     * 规则合并与生效（2026-11-22 起语义变更）：
+     *  - {@link #mergedFile}：三份规则的合并结果，**只作为注音前端的增量规则输入**
+     *    （TextFrontend.setRules 下发给内嵌 Python，frontend_rules.py 在注音输出上覆写）；
+     *  - 引擎真正读的规则路径（进程内资源根 + rig/midu，后者由 Host2ShellBackend /
+     *    Host2Daemon 同步）：恒写「无规则」内容——发音已由前端全注音接管，规则在
+     *    SSML 文本上瞎匹配没有意义。
+     * 因此 rep.sha 恒为 NO_RULES_SHA：规则内容变化不再触发引擎 / daemon 重建，
+     * 前端在每次合成前的 applyRules 里经指纹比对感知新规则。
      */
     public static synchronized Report apply(Context c, boolean noRules) throws Exception {
         ensureSeed(c);
         Prefs prefs = Prefs.get(c);
         boolean disabled = !prefs.rulesEnabled();
         Rules.Result r;
-        byte[] bytes;
-        String sha;
+        byte[] frontendBytes;
         int sourceCount = 0;
+        int pyCount = 0;
 
         if (noRules) {
             r = Rules.mergeOrdered(Collections.<String>emptyList());
-            bytes = NO_RULES_TEXT.getBytes(StandardCharsets.UTF_8);
-            sha = NO_RULES_SHA;
+            frontendBytes = NO_RULES_TEXT.getBytes(StandardCharsets.UTF_8);
         } else if (disabled) {
-            // 一键短路：不碰任何规则文件自己的 enabled，只把引擎规则写成注释。
+            // 一键短路：不碰任何规则文件自己的 enabled，前端也不套增量规则。
             r = Rules.mergeOrdered(Collections.<String>emptyList());
-            bytes = "# 发音规则已整体禁用（短路），各规则文件开关保持不变\n"
+            frontendBytes = "# 发音规则已整体禁用（短路），各规则文件开关保持不变\n"
                     .getBytes(StandardCharsets.UTF_8);
-            sha = "rules-disabled";
         } else {
             List<RuleFiles.Source> sources = RuleFiles.list(c);
             List<String> layers = new ArrayList<>();   // 越靠前优先级越高
+            StringBuilder py = new StringBuilder();    // 外挂 py 来源（反序拼接：后定义者胜）
             for (RuleFiles.Source s : sources) {
-                if (s.getEnabled()) layers.add(RuleFiles.text(c, s));
+                if (!s.getEnabled()) continue;
+                if (isPySource(s)) {
+                    pyCount++;
+                    py.insert(0, "# ---- 外挂 py 规则：" + s.getName() + " ----\n"
+                            + RuleFiles.text(c, s).trim() + "\n\n");
+                    continue;                           // py 是代码，不进文本合并
+                }
+                layers.add(RuleFiles.text(c, s));
             }
             sourceCount = layers.size();
+            materializeExtra(c, pyCount == 0 ? null : py.toString());
             layers.add(textOrEmpty(upstreamFile(c)));
             layers.add(textOrEmpty(vendorFile(c)));
             r = Rules.mergeOrdered(layers);
-            bytes = r.text().getBytes(StandardCharsets.UTF_8);
-            sha = Io.sha256(bytes);
+            frontendBytes = r.text().getBytes(StandardCharsets.UTF_8);
         }
 
-        Io.atomicWrite(mergedFile(c), bytes);
+        Io.atomicWrite(mergedFile(c), frontendBytes);
         Io.atomicWrite(new File(dir(c), "merge_report.txt"),
-                (noRules ? "听书模式：不使用规则文件（发音只来自 .tts 注音）"
-                        : disabled ? "规则已整体禁用（短路）" : Rules.summary(r))
-                        + "\n文件数=" + sourceCount + "\nsha=" + sha + "\n\n"
+                (noRules ? "听书模式：前端不套规则（发音只来自 .tts 注音）"
+                        : disabled ? "规则已整体禁用（短路）"
+                        : Rules.summary(r) + " · 规则作为注音前端的增量输入")
+                        + "\n文件数=" + sourceCount + "\n外挂py=" + pyCount + "\n\n"
                         + String.join("\n", r.conflicts) + "\n");
 
+        // 引擎恒为空规则（rig 侧的引擎规则路径由 host2 后端同步写同样内容）。
         File engine = new File(ResourceRoot.dir(c), ResourceRoot.RULE_REL);
         Io.ensureDir(engine.getParentFile());
-        Io.atomicWrite(engine, bytes);
+        Io.atomicWrite(engine, NO_RULES_TEXT.getBytes(StandardCharsets.UTF_8));
 
         File shaFile = new File(dir(c), "applied.sha");
         String old = shaFile.isFile() ? Io.readUtf8(shaFile).trim() : "";
-        boolean changed = !old.equals(sha);
-        Io.atomicWrite(shaFile, sha);
-        return new Report(r, sha, changed, engine.getAbsolutePath(), disabled, sourceCount);
+        boolean changed = !old.equals(NO_RULES_SHA);
+        Io.atomicWrite(shaFile, NO_RULES_SHA);
+        return new Report(r, NO_RULES_SHA, changed, engine.getAbsolutePath(), disabled, sourceCount);
+    }
+
+    /** 名字以 .py 结尾（不分大小写）的规则来源 = 外挂 py 规则：不进文本合并，
+     *  物化后由内嵌 Python exec（frontend_rules.load_extra_py），最高权重。 */
+    private static boolean isPySource(RuleFiles.Source s) {
+        String n = s.getName();
+        return n != null && n.toLowerCase(java.util.Locale.ROOT).endsWith(".py");
+    }
+
+    /** 启用的 py 来源物化为 frontend_extra.py；一个都没有就删掉（内部文件只可能是
+     *  本方法的产物）。Content null/空白 = 删除。 */
+    private static void materializeExtra(Context c, String content) throws Exception {
+        File f = frontendExtraFile(c);
+        if (content == null || content.trim().isEmpty()) {
+            if (f.isFile()) f.delete();
+            return;
+        }
+        Io.ensureDir(f.getParentFile());
+        Io.atomicWrite(f, content);
     }
 
     /** 更新任务/用户保存后调用：规则变了就换代数，EngineController 据此重建引擎。 */

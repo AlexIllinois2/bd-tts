@@ -37,6 +37,7 @@ BdTtsService.onSynthesizeText            Legado「网络朗读」(HttpTTS)
         │  切句 → 当前声音预设                        │  POST /tts (form / JSON)
         ▼                                            ▼
 EngineController ◄────────── LegadoHttpService（前台服务 / ServerSocket）→ WAV
+        │  TextFrontend：先经内嵌 Python 注音前端（../txt）转 [[词|pin1]] 全注音
         │  SoundProfile.toOptions() → 任意 tts_* 选项
         ├── ① 进程内 JNI：libmidu_bridge.so → 假 JNIEnv → libspeechengine.so → byte[] PCM
         └── ② 兼容后端：Shizuku 跑 /data/local/tmp/host2rig/run_dev.sh → PCM 文件
@@ -79,7 +80,12 @@ midu-tts/
 │       │   ├── ui/                          # Compose M3：Theme / Components / Actions / MainActivity
 │       │   ├── ui/pages/                    # Home / 听书 / Sound / Rules / 读音 / Legado / Source 页
 │       │   ├── audiobook/                   # 听书：TtsBooks / BookPrefs / AudiobookService / State
-│       │   └── legado/                      # LegadoHttpServer / LegadoHttpService / LegadoImport / WavEncoder / LegadoState
+│       │   ├── legado/                      # LegadoHttpServer / LegadoHttpService / LegadoImport / WavEncoder / LegadoState
+│       │   └── frontend/TextFrontend.kt     # 注音前端桥：所有文本先经内嵌 Python 转全注音
+│       ├── python/                          # 注音前端源（../txt 原样移植，Chaquopy 打包）
+│       │   ├── annotate_tts.py / decide_pinyin.py   # jieba+pypinyin+大词表+语境决策+变调
+│       │   ├── large_pinyin_digits.tsv      # 41.3 万条词组读音大词表
+│       │   └── frontend_adapter.py          # Kotlin↔Python 适配层（warmup/annotate/status）
 │       ├── assets/rules/vendor_unified_rule.txt   # 规则种子（纯文本，随工程）
 │       ├── assets/midu/                          # prepare_vendor.py 生成，.gitignore 忽略
 │       ├── jniLibs/arm64-v8a/                    # prepare_vendor.py 生成，.gitignore 忽略
@@ -87,11 +93,13 @@ midu-tts/
 ├── scripts/
 │   ├── prepare_vendor.py                # rig → jniLibs/assets，先按 MANIFEST.md5 校验原件
 │   ├── verify_rules.py                  # 离线复算三层合并（纯 Python，与 Java 同语义）
+│   ├── sync_frontend.sh                 # 从 ../txt 同步注音前端源 + 适配层冒烟
 │   └── mumu_debug.sh                    # MuMu：连接/ABI 预检/装包/推语音包/设默认引擎/logcat
 ├── local_rules/user_rules.txt           # 离线校验用的用户规则样例
 └── docs/
     ├── PRONUNCIATION_KNOBS.md           # REA 静态盘点：所有可调发音/韵律的口子
     ├── LEGADO_AND_KNOBS.md              # 0.2.0：参数模型、Legado HTTP 接口、导入配置
+    ├── TTS_FRONTEND.md                 # 注音前端：../txt 内嵌 Python 管线、接入点与开销
     ├── RULE_FORMAT.md                   # 规则语法、三层优先级、自动更新
     └── SHIZUKU.md                       # Shizuku 直读 MultiTTS 的原理与排查
 ```
@@ -112,6 +120,7 @@ midu-tts/
 | CMake | `3.22.1`（含 ninja） |
 | Gradle / AGP / Kotlin | 8.13 / 8.13.2 / 2.3.10 |
 | Compose | BOM 2025.10.00 / material3 1.4.0 |
+| 注音前端构建依赖 | Chaquopy 17.2.0（app 内嵌 CPython 3.14）；**构建机需 Python 3.14 + pip**，首次构建联网拉 pypinyin；jieba 0.42.1 已 vendor 进 src/main/python/jieba/（Chaquopy pip 不支持 sdist） |
 
 `gradlew` 是官方 LF 版且带执行位，`gradle-wrapper.jar` 随工程带好，可直接 `./gradlew`；
 仓库依赖优先走阿里云镜像 —— 本机 `maven.google.com` 直连超时，见 `settings.gradle`。

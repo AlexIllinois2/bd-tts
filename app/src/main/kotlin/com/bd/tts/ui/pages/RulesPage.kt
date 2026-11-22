@@ -54,7 +54,6 @@ import androidx.core.content.FileProvider
 import com.bd.tts.rules.RuleFiles
 import com.bd.tts.ui.ActionButton
 import com.bd.tts.ui.Actions
-import com.bd.tts.ui.EditRow
 import com.bd.tts.ui.GroupCard
 import com.bd.tts.ui.Pill
 import com.bd.tts.ui.SectionLabel
@@ -65,9 +64,9 @@ import kotlin.math.roundToInt
 /**
  * 发音规则页：
  *   1) 规则总开关（一键短路，不动各文件自己的开关；第三方 HTTP 传参也覆盖它）
- *   2) 规则文件列表：本地 / 网络，不限数量；拖动排序、单文件启停、移除、编辑
- *      编辑 = 文本编辑（系统选编辑器）或表单编辑（弹发音页，应用追加到该文件）
- *   3) 上游 / vendor 的合并、更新、回滚与查看
+ *   2) 规则文件列表：本地 / 网络，不限数量；拖动排序、单文件启停、移除
+ *      本地文件 = 编辑（文本 / 表单）；网络文件 = 刷新按钮强制重新下载（一次性下载到本地）
+ *   3) 「更新」区域（检查更新 / 定时更新 / 远程地址）暂时隐藏，见下方注释块
  */
 @Composable
 fun RulesPage(refresh: Int, toast: (String) -> Unit) {
@@ -75,9 +74,6 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
     val prefs = remember { Prefs.get(ctx) }
     var entries by remember(refresh) { mutableStateOf(Actions.listRuleFiles(ctx)) }
     var report by remember(refresh) { mutableStateOf(Actions.conflictReport(ctx)) }
-    var autoUpdate by remember(refresh) { mutableStateOf(prefs.autoUpdate()) }
-    var interval by remember(refresh) { mutableStateOf(prefs.intervalHours().toString()) }
-    var ruleUrl by remember(refresh) { mutableStateOf(prefs.ruleUrl()) }
     var globalOn by remember(refresh) { mutableStateOf(prefs.rulesEnabled()) }
 
     var viewTitle by remember { mutableStateOf<String?>(null) }
@@ -162,7 +158,8 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
                         { networkDialog = true }, Modifier.weight(1f))
                 }
                 if (entries.isEmpty()) {
-                    Text("还没有规则文件，点上面按钮添加；旧版「用户规则」会在首次启动时自动进列表。",
+                    Text("还没有规则文件，点上面按钮添加；.txt 规则与 .py 外挂规则（最高权重）都走这里；" +
+                            "旧版「用户规则」会在首次启动时自动进列表。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
@@ -180,7 +177,12 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
                                     toast(msg); refreshAll()
                                 }
                             },
-                            onEdit = { editChoiceId = e.id },
+                            onEdit = {
+                                // py 来源没有表单语义（表单会往文件里追加 unified_rule 文本，
+                                // 塞进 LINES 外会破坏模块），直接进文本编辑器。
+                                if (e.name.endsWith(".py", ignoreCase = true)) openTextEditor(e.id)
+                                else editChoiceId = e.id
+                            },
                             onRefresh = {
                                 Actions.refreshRuleFile(ctx, e.id) { msg ->
                                     toast(msg); refreshAll()
@@ -195,6 +197,10 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
         }
 
         // ------------------------------------------------------------ 合并与更新
+        // 暂时隐藏「更新」区域：网络文件改为一次性下载 + 列表内刷新按钮手动重下即可。
+        // 恢复时取消下面注释，并补回顶部状态声明 autoUpdate / interval / ruleUrl 及
+        // import com.bd.tts.ui.EditRow（此前已随隐藏一并移除）。
+        /*
         item {
             SectionLabel("更新")
             GroupCard {
@@ -221,6 +227,7 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
                     onCommit = { ruleUrl = it; prefs.ruleUrl(it); toast("已保存") })
             }
         }
+        */
 
         item { Spacer(Modifier.height(24.dp)) }
     }
@@ -232,7 +239,8 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
             title = { Text("添加网络规则文件") },
             text = {
                 Column {
-                    Text("填一个可直接下载纯文本的 http(s) 地址；会立刻下载缓存，离线也能继续用。",
+                    Text("填一个可直接下载纯文本的 http(s) 地址（.txt 规则或 .py 外挂规则，py 为最高权重）；" +
+                            "会立刻下载缓存，离线也能继续用。",
                         style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -380,6 +388,7 @@ private fun RuleFileRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "${index + 1}. ${if (entry.network) "网络" else "本地"} · ${entry.lines} 行 / ${entry.bytes} B"
+                    + (if (entry.name.endsWith(".py", ignoreCase = true)) " · 外挂 py（最高权重）" else "")
                     + (if (entry.enabled) "" else " · 已禁用"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

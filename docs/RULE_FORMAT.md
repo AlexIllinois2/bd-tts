@@ -16,8 +16,12 @@
 | 3 | 用户自定义 | `files/rules/user_rules.txt` | 设置页编辑、快速生成表单、SAF 导入导出 | 用户自由编辑 | **最高** |
 
 **优先级：用户 > midu_unified_rule 产物 > vendor。**
-合并结果写到 `files/rules/merged_unified_rule.txt`，并原子覆盖引擎真正读的
-`<有效资源根>/zh-cn/frontend/g2p/mnc/unified_rule.txt`。
+合并结果写到 `files/rules/merged_unified_rule.txt`。
+
+> **2026-11-22 起规则不再直接喂引擎**：注音前端（见 `TTS_FRONTEND.md`）接管全部
+> 发音后，merged 文件改为**注音前端的增量规则输入**（`frontend_rules.py` 在注音
+> 输出上做读音覆写），引擎侧（进程内资源根 + rig/midu）恒写「无规则」内容。
+> 详见 `TTS_FRONTEND.md` §「增量规则」。
 
 > 上游项目本身的结构：`conf/unified_rule_vendor.txt`（只读原始）、`conf/rule_patch.txt`
 > （`移除:` / `新增:` 补丁）、`src/organizer.ts`（去重/分组/排序后写出 `conf/unified_rule.txt`）。
@@ -158,12 +162,13 @@ python android/scripts/verify_rules.py --out /tmp/merged.txt
 vendor(assets) ─┐
 upstream(定时下载) ─┼→ Rules.merge → merged_unified_rule.txt
 user(设置页/SAF) ─┘        │
-                            ↓ 原子写
-<files>/midu_effective/zh-cn/frontend/g2p/mnc/unified_rule.txt
-                            ↓ 引擎 init 时读
-              libspeechengine.so → pinyin list after apply rules
+                            ├→ 注音前端增量规则：TextFrontend.setRules →
+                            │   frontend_rules.py 在注音输出上覆写读音
+                            ↓
+              引擎规则路径（进程内资源根 + rig/midu）恒写「无规则」内容
+                            ↓ 引擎 init 时读（内容恒定，不再因规则变化重建）
+              libspeechengine.so（发音由前端 SSML phoneme 决定）
 
-进程内 JNI：generation 变化 → invalidate → 下次合成重建引擎
-host2 daemon：generation 变化 → ensureRulesReloaded（host2Lock 内）→
-              优雅停 daemon → 下次合成冷启（空闲时 prewarmHost2 预热）
+规则内容变化：不再换代数 / 不再重建引擎与 daemon；
+前端经 applyRules → set_rules（按 mtime+size 指纹）在下次合成前感知。
 ```

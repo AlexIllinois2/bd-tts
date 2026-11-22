@@ -53,8 +53,10 @@ public class BdTtsService extends TextToSpeechService {
         EngineController.get(this).invalidate();
         rulesReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
-                Log.i(TAG, "规则已更新，重建引擎");
-                EngineController.get(c).invalidate();
+                Log.i(TAG, "规则已更新：刷新注音前端增量规则（引擎恒为空规则，无需重建）");
+                // prewarm 里会跑 applyRules（把 merged 规则下发给前端）；代数没变时
+                // daemon 不重启，进程内引擎也不重建——规则已不再进引擎。
+                EngineController.get(c).prewarmHost2();
             }
         };
         IntentFilter f = new IntentFilter(RuleManager.ACTION_RULES_UPDATED);

@@ -35,7 +35,7 @@ import java.util.List;
  */
 public final class Host2ShellBackend {
     private static final String TAG = "BdHost2Backend";
-    private static volatile int sLastRuleHash = 0;
+    private static volatile boolean sRulesSynced = false;
     private Host2ShellBackend() {}
 
     /** 旧调用点兼容。 */
@@ -118,19 +118,20 @@ public final class Host2ShellBackend {
         }
     }
 
-    /** 规则落到 rig 的资源根：一次性后端和常驻 daemon 都在那里读 unified_rule.txt。 */
+    /**
+     * 规则落到 rig 的资源根：注音前端接管发音后，引擎恒为「无规则」内容
+     * （merged 规则只作为前端的增量输入，见 RuleManager.apply）。
+     * 内容恒定，进程内写一次即可。
+     */
     private static void syncRules(Context c) throws Exception {
-        String merged = RuleManager.mergedText(c);
-        int hash = merged.hashCode();
-        if (hash != 0 && hash == sLastRuleHash) return;   // 逐句合成别反复写同一个文件
+        if (sRulesSynced) return;
         Prefs p = Prefs.get(c);
         String rig = p.host2Rig().replaceAll("/+$", "");
         IRemoteFileService svc = ShizukuClient.acquire(c, 8000);
         if (svc == null) throw new IllegalStateException("Shizuku 不可用：" + ShizukuClient.error());
-        if (merged.isEmpty()) { RuleManager.apply(c); merged = RuleManager.mergedText(c); }
         svc.writeFile(rig + "/midu/" + ResourceRoot.RULE_REL,
-                merged.getBytes(StandardCharsets.UTF_8));
-        sLastRuleHash = merged.hashCode();
+                RuleManager.NO_RULES_TEXT.getBytes(StandardCharsets.UTF_8));
+        sRulesSynced = true;
     }
 
     /** 一次性 exec：rig 里有 run_dev.sh 就走脚本，没有就直接执行 host2 本体并注入 shim。 */

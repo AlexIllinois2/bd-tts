@@ -266,7 +266,7 @@ class AudiobookService : Service() {
         private val service: AudiobookService,
         private val g: Int,
         private val reader: TtsBookReader,
-        startLine: Int,
+        private val startLine: Int,   // prev 跨行回扫（findPreviousReadableEnd）也要读它，须为属性
         startSentence: Int = 0
     ) {
         private var line = startLine.coerceAtLeast(0)  // 下一个要读的物理行号（0 基）

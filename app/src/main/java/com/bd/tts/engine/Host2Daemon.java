@@ -237,10 +237,10 @@ public final class Host2Daemon {
                 throw new IllegalStateException("rig 资源未就位（rig/midu 里没有 licbag）：" + e.getMessage(), e);
             Log.w(TAG, "资源供给失败，按现有 rig/midu 内容继续：" + e.getMessage());
         }
-        String merged = RuleManager.mergedText(c);
-        if (merged.isEmpty()) { RuleManager.apply(c); merged = RuleManager.mergedText(c); }
+        // 引擎恒为「无规则」：merged 规则只作为注音前端的增量输入（RuleManager.apply），
+        // daemon 不再因规则内容变化重启（rep.sha 恒定）。
         svc.writeFile(rig + "/midu/" + ResourceRoot.RULE_REL,
-                merged.getBytes(StandardCharsets.UTF_8));
+                RuleManager.NO_RULES_TEXT.getBytes(StandardCharsets.UTF_8));
 
         String tok = token(c);
         String[] cmd = { bin,
