@@ -429,7 +429,9 @@ public final class EngineController {
                         p.pitchFor(pitchPercent), p.volume());
                 lastOptions = host2Opts.toString();
                 Host2ShellBackend.stream(app, text, prefs.voice(), speed, host2Opts, sink);
-                lastBackend = Host2Daemon.reachable(app) ? "host2_daemon" : "host2_shell";
+                // 直接读后端刚记录的实际通路，不再为一句状态展示多开一次 TCP 连接探测
+                // （reachable() 在 daemon 忙时要等 300ms 超时，句间累积很明显）。
+                lastBackend = Host2ShellBackend.lastUsedDaemon() ? "host2_daemon" : "host2_shell";
                 lastSynthMs = System.currentTimeMillis() - t0;
                 status = "host2 流式就绪 · " + prefs.voice();
                 return;

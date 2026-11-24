@@ -202,7 +202,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                 SwitchRow(
                     icon = Icons.Default.Settings,
                     title = "host2 常驻引擎",
-                    subtitle = "--serve / socket：模型只加载一次、PCM 逐块回传；缺 host2_serve 会回退一次性 exec。端口 ${prefs.host2DaemonPort()}",
+                    subtitle = "--serve / socket：模型只加载一次、PCM 逐块回传；host2_serve 已内置 APK、首启自动释放到 rig（需 Shizuku）。端口 ${prefs.host2DaemonPort()}",
                     checked = daemonOn,
                     onCheckedChange = { on ->
                         daemonOn = on; prefs.host2DaemonEnabled(on)

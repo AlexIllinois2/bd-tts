@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Arrays;
 
 public final class Io {
     private Io() {}
@@ -46,6 +47,26 @@ public final class Io {
     }
     public static void atomicWrite(File f, String text) throws IOException {
         atomicWrite(f, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 内容相同就不写：省掉 fsync，更重要的是不碰 mtime——下游（注音前端的规则
+     * 指纹缓存）靠 (mtime_ns, size) 判断是否需要重新解析，无脑重写会让它每句
+     * 都误判为「规则变了」，把上千条规则重解析一遍。
+     *
+     * @return true 表示内容确实变了并已写入；false 表示原本就一致，未触碰文件。
+     */
+    public static boolean writeIfChanged(File f, byte[] data) throws IOException {
+        if (f.isFile() && f.length() == data.length) {
+            byte[] old = readAll(new FileInputStream(f));
+            if (Arrays.equals(old, data)) return false;
+        }
+        atomicWrite(f, data);
+        return true;
+    }
+
+    public static boolean writeIfChanged(File f, String text) throws IOException {
+        return writeIfChanged(f, text.getBytes(StandardCharsets.UTF_8));
     }
 
     public static String sha256(byte[] data) {

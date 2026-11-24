@@ -656,7 +656,7 @@ class AudiobookService : Service() {
                     track.pause()
                     if (!waitWhilePaused(g)) { ok = false; break }
                     track.play()
-                } else if (!sleepShort(30)) { ok = false; break }
+                } else if (!sleepShort(10)) { ok = false; break }
             }
             if (ok) AudiobookState.update { it.copy(fraction = calcFraction(unit, 1f)) }
         } catch (t: Throwable) {

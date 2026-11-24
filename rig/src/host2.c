@@ -656,10 +656,13 @@ static int synth_one(struct ServeCtx* c, int fd, const char* text, int speed,
        1409；daemon 单线程 accept 因此把后续所有请求堵在 backlog，表现就是
        「朗读一句就停，再点没反应」。同时探测客户端断开，TTS stop() 后立刻
        放弃本句，不要继续占着唯一的连接。 */
-    int max_polls=c->waitSec*10;
-    if(max_polls>200) max_polls=200;
+    /* 轮询粒度 100ms → 10ms：结束标记一到就尽早收尾发 E。
+       原来每句固定多等 50~100ms，逐句朗读累积起来就是明显的句间停顿。
+       次数上限同步 ×10，总等待时长不变（min(waitSec, 20) 秒）。 */
+    int max_polls=c->waitSec*100;
+    if(max_polls>2000) max_polls=2000;
     for(int w=0; w<max_polls; w++){
-        usleep(100000);
+        usleep(10000);
         if(g_end_marker || g_error_marker) break;
         char probe; ssize_t r=recv(fd,&probe,1,MSG_PEEK|MSG_DONTWAIT);
         if(r==0 || (r<0 && errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)){

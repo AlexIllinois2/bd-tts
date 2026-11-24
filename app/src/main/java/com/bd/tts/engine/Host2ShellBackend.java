@@ -36,6 +36,10 @@ import java.util.List;
 public final class Host2ShellBackend {
     private static final String TAG = "BdHost2Backend";
     private static volatile boolean sRulesSynced = false;
+    /** 上一次合成实际走的是常驻 daemon 还是一次性 exec。
+        供 EngineController 直接展示，省掉每句一次 TCP 端口探测（原 reachable()）。 */
+    private static volatile boolean sLastUsedDaemon = false;
+    public static boolean lastUsedDaemon() { return sLastUsedDaemon; }
     private Host2ShellBackend() {}
 
     /** 旧调用点兼容。 */
@@ -54,9 +58,11 @@ public final class Host2ShellBackend {
             try {
                 syncRules(c);
                 byte[] pcm = Host2Daemon.synth(c, text, voice, speed, options);
+                sLastUsedDaemon = true;
                 Log.i(TAG, "常驻后端返回 " + pcm.length + " B PCM");
                 return pcm;
             } catch (Exception e) {
+                sLastUsedDaemon = false;
                 Log.w(TAG, "常驻后端不可用，回退一次性 host2：" + e.getMessage());
             }
         }
@@ -81,7 +87,9 @@ public final class Host2ShellBackend {
             PcmSink wrapped = (buf, len) -> { emitted[0] += len; sink.onPcm(buf, len); };
             try {
                 syncRules(c);
-                return Host2Daemon.stream(c, text, voice, speed, options, wrapped);
+                long n = Host2Daemon.stream(c, text, voice, speed, options, wrapped);
+                sLastUsedDaemon = true;
+                return n;
             } catch (java.util.concurrent.CancellationException ce) {
                 // 调用方主动停止（系统 TTS stop / Legado 调速）：直接上抛，散栈会
                 // 关闭 socket，daemon 的断开探测随即放弃本句。既不能包装成失败、
@@ -94,6 +102,7 @@ public final class Host2ShellBackend {
             }
         }
         byte[] pcm = synthOnce(c, text, voice, speed, options);
+        sLastUsedDaemon = false;
         sink.onPcm(pcm, pcm.length);
         return pcm.length;
     }

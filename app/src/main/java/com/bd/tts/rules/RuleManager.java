@@ -160,8 +160,12 @@ public final class RuleManager {
             frontendBytes = r.text().getBytes(StandardCharsets.UTF_8);
         }
 
-        Io.atomicWrite(mergedFile(c), frontendBytes);
-        Io.atomicWrite(new File(dir(c), "merge_report.txt"),
+        // 每句合成前都会走到这里。内容没变时必须原样保留文件：
+        //  - atomicWrite 每次 fsync，稳态下纯属浪费；
+        //  - merged 的 mtime 一变，注音前端的 (mtime_ns,size) 指纹缓存就失效，
+        //    每句重解析上千条规则（真正的句间停顿大头）。
+        Io.writeIfChanged(mergedFile(c), frontendBytes);
+        Io.writeIfChanged(new File(dir(c), "merge_report.txt"),
                 (noRules ? "听书模式：前端不套规则（发音只来自 .tts 注音）"
                         : disabled ? "规则已整体禁用（短路）"
                         : Rules.summary(r) + " · 规则作为注音前端的增量输入")
@@ -171,12 +175,12 @@ public final class RuleManager {
         // 引擎恒为空规则（rig 侧的引擎规则路径由 host2 后端同步写同样内容）。
         File engine = new File(ResourceRoot.dir(c), ResourceRoot.RULE_REL);
         Io.ensureDir(engine.getParentFile());
-        Io.atomicWrite(engine, NO_RULES_TEXT.getBytes(StandardCharsets.UTF_8));
+        Io.writeIfChanged(engine, NO_RULES_TEXT);
 
         File shaFile = new File(dir(c), "applied.sha");
         String old = shaFile.isFile() ? Io.readUtf8(shaFile).trim() : "";
         boolean changed = !old.equals(NO_RULES_SHA);
-        Io.atomicWrite(shaFile, NO_RULES_SHA);
+        Io.writeIfChanged(shaFile, NO_RULES_SHA);
         return new Report(r, NO_RULES_SHA, changed, engine.getAbsolutePath(), disabled, sourceCount);
     }
 
@@ -196,7 +200,8 @@ public final class RuleManager {
             return;
         }
         Io.ensureDir(f.getParentFile());
-        Io.atomicWrite(f, content);
+        // 外挂 py 同理：内容不变就不动 mtime，否则前端每句都重新 exec 这份 py。
+        Io.writeIfChanged(f, content);
     }
 
     /** 更新任务/用户保存后调用：规则变了就换代数，EngineController 据此重建引擎。 */

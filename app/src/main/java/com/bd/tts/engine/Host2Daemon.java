@@ -9,6 +9,7 @@ import com.bd.tts.shizuku.ShizukuClient;
 import com.bd.tts.sound.SoundProfiles;
 import com.bd.tts.source.Provisioner;
 import com.bd.tts.source.ResourceRoot;
+import com.bd.tts.util.Io;
 import com.bd.tts.util.Prefs;
 
 import java.io.ByteArrayOutputStream;
@@ -28,9 +29,11 @@ import java.util.List;
  *
  * 协议见 rig/src/host2.c 顶部注释；P / A / S / Q 请求，D / E / X 响应。
  *
- * 关键设计：这是一条**可选增强**。rig 里没有 host2_serve、Shizuku 没授权、
- * 端口起不来或 daemon 合成失败时，Host2ShellBackend 都会退回原来的一次性 exec
- * （run_dev.sh / host2），已经能出声的那条路不会被破坏。
+ * 关键设计：这是一条**可选增强**。Shizuku 没授权、端口起不来或 daemon 合成失败时，
+ * Host2ShellBackend 都会退回原来的一次性 exec（run_dev.sh / host2），已经能出声的
+ * 那条路不会被破坏。host2_serve 二进制已内置在 APK 的 assets/bin/ 里，首启自动
+ * 释放到 rig（按 SHA 戳增量），不再需要手动 adb push；只有 APK 被裁剪掉该资源、
+ * 且 rig 里也没有时才会退回旧的「无二进制」报错。
  *
  * 协议 v2：daemon 支持 V/O 命令后，每句的扩展选项以完整快照下发，逐条
  * setOption 到复用的引擎句柄；旧二进制不认 V，探测失败就按 v1 行为继续
@@ -38,6 +41,10 @@ import java.util.List;
  */
 public final class Host2Daemon {
     private static final String TAG = "BdHost2Daemon";
+    /** APK 内置的 ARM64 host2_serve（与 rig/src/host2.c 同源编译）。 */
+    private static final String BUNDLED_BIN_ASSET = "bin/host2_serve";
+    /** rig 上记录已释放二进制 SHA-256 的戳文件，内容不变就不重写。 */
+    private static final String BIN_STAMP_SUFFIX = ".apk_sha256";
     private static final Object LOCK = new Object();
     private static volatile long sLastStartMs = 0L;
     /** null=未探测；true=协议 v2（支持每句 O 快照）；false=旧 daemon。 */
@@ -209,8 +216,61 @@ public final class Host2Daemon {
                 }
             }
             throw new IllegalStateException("host2_serve 没监听 " + port(c)
-                    + "（先看 rig/serve_boot.log；推二进制见 scripts/build_host2_serve.sh）");
+                    + "（先看 rig/serve_boot.log；二进制由 APK 内置自动释放，"
+                    + "重编见 scripts/build_host2_serve.sh）");
         }
+    }
+
+    /**
+     * 从 APK assets 释放内置 host2_serve 到 rig（以 shell 身份写，无需 root）。
+     *
+     * 用 SHA-256 戳判增量：内容一致就什么都不做，避免每次冷启都重写 90 KB；
+     * APK 升级（二进制换了）则自动覆盖，用户再不用手动 adb push。
+     * 写临时名再 mv 覆盖：即便旧 daemon 还在执行该 ELF（ETXTBSY）也能换掉。
+     * chmod 755 必须经 shell exec——AIDL writeFile 建出来的文件是 0644，直接 exec 会 EACCES。
+     *
+     * APK 被裁剪掉该资源时退回旧行为：rig 里已有二进制就继续用，没有才报错。
+     */
+    private static void ensureBundledBinary(Context c, IRemoteFileService svc, String bin)
+            throws Exception {
+        byte[] bundled = null;
+        try (InputStream in = c.getAssets().open(BUNDLED_BIN_ASSET)) {
+            bundled = Io.readAll(in);
+        } catch (Exception e) {
+            Log.w(TAG, "APK 里没有内置 " + BUNDLED_BIN_ASSET + "：" + e.getMessage()
+                    + "；沿用 rig 现有文件");
+        }
+        String st = svc.stat(bin);
+        boolean present = st != null && !st.startsWith("-1:");
+        if (bundled == null) {
+            if (!present)
+                throw new IllegalStateException("rig 里没有 " + bin
+                        + "，且 APK 未内置 " + BUNDLED_BIN_ASSET);
+            return;
+        }
+        if (bundled.length < 1024)
+            throw new IllegalStateException("APK 内置 host2_serve 长度异常：" + bundled.length);
+
+        String sha = Io.sha256(bundled);
+        String stampPath = bin + BIN_STAMP_SUFFIX;
+        String deployed = "";
+        if (present) {
+            try (InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                         svc.openFile(stampPath))) {
+                deployed = new String(Io.readAll(in), StandardCharsets.UTF_8).trim();
+            } catch (Exception ignored) { }
+        }
+        if (sha.equals(deployed)) return;   // 已释放且版本一致
+
+        String tmp = bin + ".new";
+        svc.writeFile(tmp, bundled);
+        int rc = svc.exec(new String[]{"/system/bin/chmod", "755", tmp}, null, null, null);
+        if (rc != 0) throw new IllegalStateException("chmod " + tmp + " 失败 rc=" + rc);
+        rc = svc.exec(new String[]{"/system/bin/mv", "-f", tmp, bin}, null, null, null);
+        if (rc != 0) throw new IllegalStateException("mv " + tmp + " → " + bin + " 失败 rc=" + rc);
+        svc.writeFile(stampPath, sha.getBytes(StandardCharsets.UTF_8));
+        Log.i(TAG, "已从 APK 释放内置 host2_serve → " + bin
+                + "（" + bundled.length + " B, sha256=" + sha.substring(0, 12) + "…）");
     }
 
     private static void startDetached(Context c, String voice) throws Exception {
@@ -220,10 +280,7 @@ public final class Host2Daemon {
         IRemoteFileService svc = ShizukuClient.acquire(c, 8000);
         if (svc == null) throw new IllegalStateException("Shizuku 不可用：" + ShizukuClient.error());
 
-        String st = svc.stat(bin);
-        if (st == null || st.startsWith("-1:"))
-            throw new IllegalStateException("rig 里没有 " + bin
-                    + "（跑 scripts/build_host2_serve.sh 后再 PUSH=1 推上去）");
+        ensureBundledBinary(c, svc, bin);
 
         // 规则落到 rig：规则文件是引擎 init 时读的（无法热重载），所以「改规则生效」
         // 靠停掉旧 daemon、下次合成按新规则冷启——见 EngineController 的代数比对。
