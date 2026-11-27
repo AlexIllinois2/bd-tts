@@ -166,6 +166,21 @@ host2 作为最后兜底可达。
 - 流式 `synthesizeStream` 的 AUTO 也交给 `doSynthesize` 裁决，系统 TTS/Legado 同样能用 mtts
   （mtts 不支持逐帧，整段返回后一次性回调）。
 
+## 合并回主项目后发现的 bug（2026-11-27，已修）
+
+主项目打包真机复测时，系统 TTS 流式路径出现 10 倍时长异常："今天天气不错。" 输出
+`731840B / 15.25s / 42 chunks`（正常应为 71840B / 1.5s），短文本"你好"同样 342400B。
+直调 `MiniSynthReceiver` 路径始终正常。
+
+根因：`PinyinInline.convert` 把 `[[字词|pin1]]` 注音转成 SSML `<speak><phoneme...>`，
+`doSynthesize` 把 text 换成 SSML 并标 `tts_text_type=ssml`；但 mtts 引擎走的是硬编码
+`tts_text_type=plain`，会把 `<phoneme>` 标签当文字念。对照实验确认（直调 plain 模式）：
+`[[你好|ni3 hao3]]` → 102080B 正常，而同内容 SSML → 342880B 暴涨。
+
+修复：`EngineController.doSynthesize` 保留一份 convert 前的注音原文 `plainAnnotated`，
+mtts 分支改用它（引擎 plain 模式原生认 `[[...]]`）；SSML 只留给 host2/g2p 后端。
+修复后实测：流式 mtts `71840B / 3.18s`（与直调一致），AUTO+guarded 同理正常。
+
 ## 仍需留意
 
 1. **体积**：3 dex 约 15MB + 5 so 约 28MB，APK 增大约 43MB（不入库，本机构建）。
@@ -176,8 +191,9 @@ host2 作为最后兜底可达。
 
 ## 回滚
 
-本子项目整体是副本，任何改动都不影响主仓库。若需撤销嫁接代码：
-`git -C bd-tts-tmp checkout -- app/src/main/java/com/bd/tts/engine/EngineController.java
+嫁接成果已合并进主仓库（本地提交 `cf2417b`），`bd-tts-tmp` 保留作参考副本。
+若需撤销嫁接代码：
+`git checkout -- app/src/main/java/com/bd/tts/engine/EngineController.java
 app/src/main/java/com/bd/tts/util/Prefs.java app/build.gradle app/src/main/AndroidManifest.xml`
-并删除 `MttsRuntime.java` / `MiniSynthReceiver.java` / `docs/MTTS_GRAFT.md` /
-`scripts/prepare_mtts_runtime.sh`。素材在 gitignore 目录，可留可删。
+并删除 `MttsRuntime.java` / `MiniSynthReceiver.java` / `StreamSynthReceiver.java` /
+`docs/MTTS_GRAFT.md` / `scripts/prepare_mtts_runtime.sh`。素材在 gitignore 目录，可留可删。

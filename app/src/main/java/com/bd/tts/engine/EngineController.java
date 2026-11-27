@@ -301,6 +301,10 @@ public final class EngineController {
         // SSML 原样放行；前端未就绪或失败返回 null，按原文走引擎自带 g2p + 规则。
         String annotated = TextFrontend.annotate(app, text);
         if (annotated != null) text = annotated;
+        // mtts 内嵌引擎原生识别 [[字词|pin1 yin2]] 注音标记（tts_text_type=plain），
+        // 真好按数字调朗读；SSML 转换是给 host2/g2p 后端用的。留一份 convert 前的
+        // 注音原文供 mtts 分支使用，避免把 <phoneme> 标签当文字念（时长暴涨 10 倍）。
+        String plainAnnotated = text;
         // 内联拼音 [[词|pin1 yin1]] → SSML phoneme；调用方直接传 <speak> 也放行。
         PinyinInline.Result py = PinyinInline.convert(text);
         if (py.ssml) {
@@ -359,7 +363,7 @@ public final class EngineController {
             try {
                 ResourceRoot.Prepare prep = ResourceRoot.prepare(app, p.voice());
                 voices = prep.voices;
-                byte[] pcm = MttsRuntime.get(app).synth(text, prep.root.getAbsolutePath(), 90000);
+                byte[] pcm = MttsRuntime.get(app).synth(plainAnnotated, prep.root.getAbsolutePath(), 90000);
                 if (pcm == null || pcm.length == 0)
                     throw new IllegalStateException("mtts 合成无 PCM：" + MttsRuntime.get(app).lastError());
                 lastBackend = "mtts";
