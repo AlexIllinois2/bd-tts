@@ -40,6 +40,8 @@ android {
         aidl true
         buildConfig true
         compose true
+        // ByteHook 走本地 vendored native libs（jniLibs/arm64-v8a + jni/bytehook/bytehook.h），
+        // 不用 Gradle AAR + prefab：1.1.2 的 AAR metadata 强制 compileSdk 37。
     }
 
     sourceSets {
@@ -47,6 +49,14 @@ android {
             // Kotlin 插件默认就会带 src/main/kotlin，这里显式声明避免不同 AGP 版本行为差异。
             java.srcDirs += 'src/main/kotlin'
         }
+    }
+
+    // 内置语音大件不压缩：BundledVoiceSource.fingerprint 用 AssetFileDescriptor 取长度，
+    // 压缩存储的 asset 没有 FD，会退化成整文件读一遍算长度（ptl.dat 20MB，太慢）。
+    // 嫁接的 MultiTTS 运行时 dex 不压缩：DexClassLoader 需要能直接 mmap asset 释放出的
+    // 原始 dex；压缩存储会让释放/校验退化成整文件解压且可能破坏 dex 对齐。
+    androidResources {
+        noCompress 'dat', 'idx', 'licbag', 'dex'
     }
 
     // 必须由 PackageManager 把 .so 解压到 nativeLibraryDir：桥接层用绝对路径 dlopen。
@@ -84,6 +94,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 嫁接实验：MultiTTS 引擎 native 线程跨线程调用回调的局部引用，
+            // CheckJNI（debuggable=true 时开启）会 strict 拒绝并 SIGABRT。
+            // 发布版 release 天然 debuggable=false，这里对齐其行为。
+            debuggable false
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
@@ -117,6 +133,13 @@ chaquopy {
 }
 
 dependencies {
+    // ---- ByteHook：进程内 PLT hook 实验（替代 LD_PRELOAD 抢占 Cronet 符号）。
+    // cronet_shim4 的同名符号在 libsscronet.so 里是 vtable 别名（仅 12B），inline hook
+    // 会破坏别家 API；PLT hook 改引擎的 GOT 表项，是 LD_PRELOAD 的精确等价物。
+    // 失败自动回退原 shim / host2，见 cronet_hook.c 的安装逻辑。
+    // native 部分本地 vendored：jniLibs/arm64-v8a/lib{bytehook,shadowhook}.so +
+    // jni/bytehook/bytehook.h + CMakeLists 的 IMPORTED target，不走 Gradle AAR
+    // （AAR metadata 要求 compileSdk 37，本机 compileSdk 36）。
     // ---- Shizuku / Sui：以 shell(2000) 或 root(0) 身份读 MultiTTS 的 Android/data 语音包。
     implementation "dev.rikka.shizuku:api:13.1.5"
     implementation "dev.rikka.shizuku:provider:13.1.5"

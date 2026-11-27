@@ -132,5 +132,23 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
+        <!-- 嫁接链路命令行验证入口（真 JNIEnv + 内嵌 MultiTTS dex）。零 UI，仅 adb broadcast 触发。 -->
+        <receiver
+            android:name="com.bd.min.MiniSynthReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.bd.min.SYNTH" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 系统 TTS / Legado 流式路径验证入口：走 EngineController.synthesizeStream。 -->
+        <receiver
+            android:name="com.bd.min.StreamSynthReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.bd.min.STREAM" />
+            </intent-filter>
+        </receiver>
+
     </application>
 </manifest>

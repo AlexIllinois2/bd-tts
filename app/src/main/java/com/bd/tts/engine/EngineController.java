@@ -201,6 +201,9 @@ public final class EngineController {
         // 厂商 so 来自用户目录，/sdcard 与 /data/local/tmp 都不能 dlopen。
         String libDir = Provisioner.libDir(app);
         try {
+            // Cronet PLT hook 实验：默认开，替代 LD_PRELOAD 在进程内抢占初始化符号。
+            // 必须在 init (dlopen 引擎) 之前设置。关闭则退回旧 shim 路径做 A/B 对比。
+            NativeEngine.setCronetHook(p.inprocessHook());
             handle = NativeEngine.init(libDir, prep.root.getAbsolutePath(),
                     p.voice(), ResourceRoot.BASE, 24000);
         } catch (Throwable t) {
@@ -348,6 +351,31 @@ public final class EngineController {
             }
         }
 
+        // 嫁接链路：内嵌 MultiTTS 运行时 + patch so，用 ART 真 JNIEnv 出声，免 Shizuku/LD_PRELOAD。
+        // 显式强选 mtts 直接走；AUTO 下若进程内失败/被禁用也优先试它，再降级 host2。
+        boolean tryMtts = mode.equals(Prefs.BACKEND_MTTS)
+                || (mode.equals(Prefs.BACKEND_AUTO) && (guarded || first != null));
+        if (tryMtts) {
+            try {
+                ResourceRoot.Prepare prep = ResourceRoot.prepare(app, p.voice());
+                voices = prep.voices;
+                byte[] pcm = MttsRuntime.get(app).synth(text, prep.root.getAbsolutePath(), 90000);
+                if (pcm == null || pcm.length == 0)
+                    throw new IllegalStateException("mtts 合成无 PCM：" + MttsRuntime.get(app).lastError());
+                lastBackend = "mtts";
+                lastSynthMs = System.currentTimeMillis() - t0;
+                status = "mtts 真 JNIEnv（内嵌 dex + patch so，免 Shizuku）· " + prep.sourceId;
+                return pcm;
+            } catch (Exception e) {
+                if (first == null) first = e;
+                if (mode.equals(Prefs.BACKEND_MTTS)) {
+                    status = "mtts 失败：" + e.getMessage();
+                    throw e;
+                }
+                status = "mtts 失败，降级 host2：" + e.getMessage();
+            }
+        }
+
         if (mode.equals(Prefs.BACKEND_AUTO) || mode.equals(Prefs.BACKEND_HOST2)) {
             try {
                 synchronized (host2Lock) {
@@ -410,10 +438,11 @@ public final class EngineController {
         Prefs prefs = Prefs.get(app);
         String mode = prefs.backend();
         lastOptions = opts == null || opts.isEmpty() ? "（无扩展选项）" : opts.toString();
-        boolean guarded = mode.equals(Prefs.BACKEND_AUTO)
-                && (prefs.inprocessCrashed() || !nativeUsable);
-        boolean host2Path = mode.equals(Prefs.BACKEND_HOST2)
-                || (mode.equals(Prefs.BACKEND_AUTO) && guarded);
+        // 只有显式 BACKEND_HOST2 才强制走这里；AUTO（含 guarded）交给 synthesizeInternal
+        // 统一裁决：它先试 inprocess，再试嫁接的 mtts 真 JNIEnv，最后才降级 host2，
+        // 这样系统 TTS / Legado 的流式路径也能用上免 Shizuku 的 mtts 后端。
+        // mtts 不支持逐帧流式，会整段返回后由下方一次性 sink.onPcm 回调。
+        boolean host2Path = mode.equals(Prefs.BACKEND_HOST2);
         if (host2Path) {
             long t0 = System.currentTimeMillis();
             synchronized (host2Lock) {
