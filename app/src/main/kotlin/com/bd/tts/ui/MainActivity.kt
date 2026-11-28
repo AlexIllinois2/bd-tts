@@ -50,17 +50,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Tab(val title: String, val short: String, val icon: ImageVector,
-                       val inNav: Boolean = true)
+private data class Tab(val title: String, val short: String, val icon: ImageVector)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppScaffold(initialTab: Int = 0) {
     val tabs = listOf(
         Tab("首页", "首页", Icons.Default.Home),
-        // 听书页从底部导航隐藏（PronunciationPage 的「AI 生成注音稿」仍指向这里，
-        // 听书通知栏深链也直接落到本页），路由与 tab 下标保持不变。
-        Tab("听书", "听书", Icons.Default.Headphones, inNav = false),
+        Tab("听书", "听书", Icons.Default.Headphones),
         Tab("声音", "声音", Icons.Default.Settings),
         Tab("规则", "规则", Icons.Default.List)
     )
@@ -89,7 +86,6 @@ private fun AppScaffold(initialTab: Int = 0) {
         bottomBar = {
             NavigationBar {
                 tabs.forEachIndexed { i, t ->
-                    if (!t.inNav) return@forEachIndexed   // 隐藏的 tab（听书）不出现在底部导航
                     NavigationBarItem(
                         selected = tab == i,
                         onClick = { tab = i; refresh++ },
