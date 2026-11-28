@@ -16,6 +16,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 
 /**
  * 「生成 tts」：把用户选的 txt 全文经注音前端转成 .tts（听书专用注音版），
@@ -71,15 +74,20 @@ object TtsAnnotator {
     private fun run(app: Context, uri: Uri, displayName: String) {
         val base = sanitizeName(displayName)
         try {
-            // 0) 前端就绪：annotate() 返回 null 即未就绪，内部会自己触发预热。
+            // 0) 探测源文件编码（中文 txt 常见 UTF-8 / GBK / GB18030 / UTF-16）。
+            //    输出恒为 UTF-8；探测只影响输入解码。
+            update(State(running = true, phase = "探测文件编码"))
+            val charset = detectCharset(app, uri)
+
+            // 1) 前端就绪：annotate() 返回 null 即未就绪，内部会自己触发预热。
             update(State(running = true, phase = "等待注音前端就绪（首次约半分钟）"))
             waitFrontendReady(app)
 
-            // 1) 预扫总行数（只数 \n，字节扫描，秒级）。
-            val total = countLines(app, uri)
+            // 2) 预扫总行数（进度分母）。
+            val total = countLines(app, uri, charset)
             update(State(running = true, phase = "注音中", total = total))
 
-            // 2) 逐行注音写出 .tts。
+            // 3) 逐行注音写出 .tts。
             var done = 0
             // .tts 不是标准文本扩展名，MediaStore 会校验扩展名与 MIME 一致性，
             // 报 octet-stream 最稳（播放端只认字节流，不认 MIME）。
@@ -88,7 +96,7 @@ object TtsAnnotator {
                 BufferedReader(InputStreamReader(
                     app.contentResolver.openInputStream(uri)
                         ?: throw IllegalStateException("所选 txt 文件打不开"),
-                    Charsets.UTF_8)).use { r ->
+                    charset)).use { r ->
                     val batch = ArrayList<String>(BATCH_LINES)
                     var first = true
                     fun flushBatch() {
@@ -174,23 +182,94 @@ object TtsAnnotator {
         return batch.map { TextFrontend.annotate(app, it) ?: it }
     }
 
-    /** 字节级数 \n（含最后一行无换行的尾巴）；失败返回 -1。 */
-    private fun countLines(app: Context, uri: Uri): Int = try {
-        app.contentResolver.openInputStream(uri)?.use { input ->
-            var n = 0
-            val buf = ByteArray(64 * 1024)
-            var lastByte = -1
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                for (i in 0 until read) if (buf[i] == 0x0A.toByte()) n++
-                lastByte = buf[read - 1].toInt()
+    /**
+     * 输入编码探测（输出恒为 UTF-8，探测只决定怎么读）：
+     * ① BOM（UTF-8 / UTF-16LE / UTF-16BE）；
+     * ② 无 BOM 但采样里有 0x00 → UTF-16（合法 UTF-8 / GB 文本几乎不含 NUL），
+     *    按 0 在偶/奇位的分布判 LE / BE；
+     * ③ 严格 UTF-8 校验通过 → UTF-8（截尾重试，避免采样边界切碎多字节字符）；
+     * ④ 兜底 GB18030（GBK / GB2312 的超集，大陆中文 txt 最常见的非 UTF-8 编码）。
+     */
+    private fun detectCharset(app: Context, uri: Uri): Charset {
+        val buf = ByteArray(64 * 1024)
+        var n = 0
+        try {
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                while (n < buf.size) {
+                    val r = input.read(buf, n, buf.size - n)
+                    if (r <= 0) break
+                    n += r
+                }
             }
-            if (lastByte >= 0 && lastByte != 0x0A) n + 1 else n
-        } ?: -1
-    } catch (t: Throwable) {
-        Log.w(TAG, "数行数失败（进度分母未知）:${t.message}")
-        -1
+        } catch (t: Throwable) {
+            Log.w(TAG, "编码探测读取失败，按 UTF-8 兜底：${t.message}")
+            return Charsets.UTF_8
+        }
+        if (n < 2) return Charsets.UTF_8
+
+        if (buf[0] == 0xEF.toByte() && buf[1] == 0xBB.toByte() && n >= 3 && buf[2] == 0xBF.toByte()) return Charsets.UTF_8
+        if (buf[0] == 0xFF.toByte() && buf[1] == 0xFE.toByte()) return Charsets.UTF_16LE
+        if (buf[0] == 0xFE.toByte() && buf[1] == 0xFF.toByte()) return Charsets.UTF_16BE
+
+        if (buf.contains(0.toByte())) {
+            var even = 0
+            var odd = 0
+            for (i in 0 until n) if (buf[i] == 0.toByte()) { if (i % 2 == 0) even++ else odd++ }
+            return if (odd >= even) Charsets.UTF_16LE else Charsets.UTF_16BE
+        }
+
+        // 严格 UTF-8 校验：采样末尾可能切碎多字节字符，末尾裁 1~3 字节重试。
+        for (trim in 0..3) {
+            try {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(buf, 0, n - trim))
+                return Charsets.UTF_8
+            } catch (_: Throwable) { /* 换下一个 trim 或落到 GB18030 */ }
+        }
+        Log.i(TAG, "输入编码判定为 GB18030（非 UTF-8 / UTF-16）")
+        return try { Charset.forName("GB18030") }
+               catch (_: Throwable) { Charset.forName("GBK") }
+    }
+
+    /**
+     * 数总行数（进度分母）。UTF-8 / GB18030 里 0x0A 只可能是换行
+     * （UTF-8 续字节 ≥0x80，GB 双字节首 0x81-0xFE / 次 0x40-0xFE），
+     * 字节扫描最快；UTF-16 0x0A 可能落在码元内，必须按字符流数。
+     */
+    private fun countLines(app: Context, uri: Uri, cs: Charset): Int {
+        if (cs == Charsets.UTF_16LE || cs == Charsets.UTF_16BE) {
+            return try {
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    BufferedReader(InputStreamReader(input, cs)).use { r ->
+                        var n = 0
+                        while (r.readLine() != null) n++
+                        n
+                    }
+                } ?: -1
+            } catch (t: Throwable) {
+                Log.w(TAG, "数行数失败（进度分母未知）：${t.message}")
+                -1
+            }
+        }
+        return try {
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                var n = 0
+                val buf = ByteArray(64 * 1024)
+                var lastByte = -1
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    for (i in 0 until read) if (buf[i] == 0x0A.toByte()) n++
+                    lastByte = buf[read - 1].toInt()
+                }
+                if (lastByte >= 0 && lastByte != 0x0A) n + 1 else n
+            } ?: -1
+        } catch (t: Throwable) {
+            Log.w(TAG, "数行数失败（进度分母未知）：${t.message}")
+            -1
+        }
     }
 
     /** 输出目标：API 29+ 走 MediaStore Download/（重名自动加 (1)）；旧设备退回 app 外部私有目录。 */
