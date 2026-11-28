@@ -112,11 +112,11 @@ android {
 }
 
 // ---- 注音前端（../txt 移植，Chaquopy 内嵌 Python）----
-// version 必须与构建机的 buildPython 大小版本一致：本机 python3 = 3.14.7，
-// Linux 上 Chaquopy 会自动找 python3.14 / python3（构建机需装 pip，构建时联网拉 PyPI 包）。
+// version 必须与构建机的 buildPython 大小版本一致：distrobox dev 容器 python3 = 3.12.3，
+// Linux 上 Chaquopy 会自动找 python3.12 / python3（构建机需装 pip，构建时联网拉 PyPI 包）。
 chaquopy {
     defaultConfig {
-        version = "3.14"
+        version = "3.12"
         pip {
             // pypinyin 0.55.0：纯 Python 包，PyPI 有 universal wheel，直接装入 APK。
             install("pypinyin==0.55.0")
