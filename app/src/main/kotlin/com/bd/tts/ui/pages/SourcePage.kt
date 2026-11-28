@@ -22,7 +22,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,12 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.bd.tts.shizuku.ShizukuClient
-import com.bd.tts.source.MultiTts
 import com.bd.tts.ui.ActionButton
 import com.bd.tts.ui.Actions
 import com.bd.tts.ui.DropdownRow
-import com.bd.tts.ui.EditRow
 import com.bd.tts.ui.GroupCard
 import com.bd.tts.ui.SectionLabel
 import com.bd.tts.ui.SettingRow
@@ -51,11 +48,6 @@ import com.bd.tts.util.Prefs
 fun SourcePage(refresh: Int, toast: (String) -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs.get(ctx) }
-    var customPath by remember(refresh) { mutableStateOf(prefs.customPath()) }
-    var apkPath by remember(refresh) {
-        mutableStateOf(prefs.multittsApkPath().ifBlank { prefs.soPath().lineSequence().firstOrNull()?.trim() ?: "" })
-    }
-    var multitts by remember(refresh) { mutableStateOf(prefs.multittsRoot()) }
     var rigPath by remember(refresh) { mutableStateOf(prefs.host2Rig()) }
     var backend by remember(refresh) { mutableStateOf(prefs.backend()) }
     var daemonOn by remember { mutableStateOf(prefs.host2DaemonEnabled()) }
@@ -63,6 +55,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
     var voices by remember(refresh) { mutableStateOf(listOf(voice)) }
     var diagOpen by remember { mutableStateOf(false) }
     var diag by remember(refresh) { mutableStateOf(Actions.diagnostics(ctx)) }
+    var pickerOpen by remember { mutableStateOf(false) }
 
     // 进页面就枚举语音包里的音色，否则下拉只有当前一项，用户根本没法切换。
     LaunchedEffect(refresh) {
@@ -71,10 +64,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         }
     }
 
-    val mtInstalled = remember(refresh) { MultiTts.installed(ctx) }
-    val shizukuOk = remember(refresh) { ShizukuClient.granted() }
-    val autoMode = mtInstalled && shizukuOk
-
     val treeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -82,7 +71,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             ctx.contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (_: Exception) {}
-        customPath = uri.toString()
         prefs.customPath(uri.toString())
         Actions.invalidate(ctx)
         toast("已选择语音包文件夹，下次合成生效")
@@ -94,25 +82,10 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             ctx.contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (_: Exception) {}
-        customPath = uri.toString()
         prefs.customPath(uri.toString())
         Actions.invalidate(ctx)
-        toast("已选择语音包 zip / apk，下次合成生效")
+        toast("已选择语音包 zip，下次合成生效")
     }
-    val apkLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            ctx.contentResolver.takePersistableUriPermission(uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        } catch (_: Exception) {}
-        apkPath = uri.toString()
-        prefs.multittsApkPath(apkPath)
-        prefs.soPath("")   // 清掉旧版 so 列表，避免和 apk 提取结果重复
-        Actions.invalidate(ctx)
-        toast("MultiTTS apk 已保存，合成时本 app 会自动提取 so")
-    }
-
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -130,48 +103,18 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         }
 
         item {
-            SectionLabel("字节引擎与语音包")
+            SectionLabel("语音包")
             GroupCard {
-                SettingRow(Icons.Default.Info, "MultiTTS",
-                    if (mtInstalled) "已安装 · org.nobody.multitts" else "未安装")
-                SettingRow(Icons.Default.Info, "Shizuku", ShizukuClient.describe())
-                SettingRow(
-                    icon = Icons.Default.Settings,
-                    title = "获取方式",
-                    subtitle = when {
-                        autoMode -> "全自动：从 MultiTTS apk 提取 so；语音包取 apk 内嵌包或其数据目录"
-                        mtInstalled -> "so 直读已安装的 MultiTTS apk，读不动请手动选 apk；语音包请选择 zip 或文件夹"
-                        else -> "手动：选择 MultiTTS apk（本 app 自己提取 so）+ 语音包 zip 或文件夹"
-                    })
-                if (!autoMode) {
-                    if (apkPath.isNotBlank()) {
-                        SettingRow(Icons.Default.Info, "MultiTTS apk（手动）",
-                            "已选：${apkPath.substringAfterLast('/').substringBefore('?')} · 点击清除",
-                            onClick = {
-                                apkPath = ""; prefs.multittsApkPath(""); prefs.soPath("")
-                                Actions.invalidate(ctx)
-                                toast("已清除 MultiTTS apk")
-                            })
-                    }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionButton("选 MultiTTS apk", Icons.Default.Edit,
-                            { apkLauncher.launch(arrayOf("application/vnd.android.package-archive", "*/*")) },
-                            Modifier.weight(1f))
-                    }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActionButton("选取语音包 zip", Icons.Default.Edit,
-                        { zipLauncher.launch(arrayOf("*/*")) }, Modifier.weight(1f))
-                    ActionButton("选取语音包文件夹", Icons.Default.Edit,
-                        { treeLauncher.launch(null) }, Modifier.weight(1f))
+                // 只保留一个入口，点开弹窗再选 zip / 文件夹。
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    ActionButton("选择语音包", Icons.Default.Edit,
+                        { pickerOpen = true }, Modifier.fillMaxWidth())
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ActionButton("试读 ptl.dat", Icons.Default.PlayArrow, {
                         Actions.probeSource(ctx) { toast(it) }
-                    }, Modifier.weight(1f))
+                    }, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -194,7 +137,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                     }, Modifier.fillMaxWidth())
                 }
                 DropdownRow(Icons.Default.Settings, "运行后端",
-                    "auto = 优先 mtts（免 Shizuku）失败降级 host2；mtts = 内嵌引擎真 JNIEnv；inprocess 同 mtts（兼容别名）；host2 = 需 Shizuku 兜底",
+                    "auto = 优先 mtts 失败降级 host2；mtts = 内嵌引擎真 JNIEnv；inprocess 同 mtts（兼容别名）；host2 = 兼容兜底",
                     listOf(Prefs.BACKEND_AUTO, Prefs.BACKEND_MTTS, Prefs.BACKEND_INPROCESS, Prefs.BACKEND_HOST2),
                     backend, onSelect = {
                         backend = it; prefs.backend(it); Actions.invalidate(ctx); toast("后端=$it")
@@ -202,7 +145,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                 SwitchRow(
                     icon = Icons.Default.Settings,
                     title = "host2 常驻引擎",
-                    subtitle = "--serve / socket：模型只加载一次、PCM 逐块回传；host2_serve 已内置 APK、首启自动释放到 rig（需 Shizuku）。端口 ${prefs.host2DaemonPort()}",
+                    subtitle = "--serve / socket：模型只加载一次、PCM 逐块回传；host2_serve 已内置 APK、首启自动释放到 rig。端口 ${prefs.host2DaemonPort()}",
                     checked = daemonOn,
                     onCheckedChange = { on ->
                         daemonOn = on; prefs.host2DaemonEnabled(on)
@@ -219,22 +162,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         }
 
         item {
-            SectionLabel("Shizuku")
-            GroupCard {
-                SettingRow(Icons.Default.Info, "连接状态", ShizukuClient.describe())
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    ActionButton("检测 / 授权", Icons.Default.PlayArrow, {
-                        val act = ctx as? android.app.Activity
-                        if (act != null) {
-                            Actions.requestShizuku(act)
-                            toast("如果弹出授权框，请允许")
-                        } else toast("拿不到 Activity，请从经典设置页授权")
-                    }, Modifier.fillMaxWidth())
-                }
-            }
-        }
-
-        item {
             SectionLabel("环境诊断", trailing = {
                 TextButton(onClick = { diagOpen = !diagOpen; diag = Actions.diagnostics(ctx) }) {
                     Text(if (diagOpen) "收起" else "展开")
@@ -242,7 +169,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             })
             GroupCard {
                 SettingRow(Icons.Default.Info, "ABI / 库 / 资源自检",
-                    "展开看完整报告；排查 MuMu、Shizuku、缺库时用", onClick = { diagOpen = !diagOpen })
+                    "展开看完整报告；排查 MuMu、缺库时用", onClick = { diagOpen = !diagOpen })
                 if (diagOpen) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         // 报告很长，限高并内部滚动，避免把整个诊断页撑成一屏放不下的长卡片。
@@ -260,5 +187,29 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         }
 
         item { Spacer(Modifier.height(24.dp)) }
+    }
+
+    if (pickerOpen) {
+        AlertDialog(
+            onDismissRequest = { pickerOpen = false },
+            title = { Text("选择语音包类型") },
+            text = {
+                Column {
+                    Text("zip 文件：选择语音包 zip；文件夹：选择解压好的语音包目录。")
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = {
+                        pickerOpen = false
+                        zipLauncher.launch(arrayOf("application/zip", "*/*"))
+                    }) { Text("zip 文件") }
+                    TextButton(onClick = {
+                        pickerOpen = false
+                        treeLauncher.launch(null)
+                    }) { Text("文件夹") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pickerOpen = false }) { Text("取消") }
+            }
+        )
     }
 }
