@@ -3,6 +3,7 @@ package com.bd.tts.source;
 import android.content.Context;
 
 import com.bd.tts.util.Io;
+import com.bd.tts.util.Prefs;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -46,6 +47,44 @@ public final class ResourceRoot {
 
     /** 把来源里的大件增量镜像到有效根；只镜像当前选中的音色，避免复制一整套语音包。 */
     public static Prepare prepare(Context c, String voice) throws Exception {
+        return prepare(c, voice, false);
+    }
+
+    /**
+     * 缓存版：逐句合成时反复 prepare 的代价不可接受——每次都要对 SAF zip 里的
+     * 5+ 个文件逐一遍历指纹（实测一次 ~4s，是句间隔的主要来源）。
+     * 键 = 音色 + 自定义路径；内容变化或显式 {@link #invalidate()} 才重新解析。
+     * 音色切换会换键自动 miss；换语音包路径的 UI 入口都会调 Actions.invalidate
+     * → EngineController.invalidate → ResourceRoot.invalidate。
+     */
+    private static volatile Prepare cached;
+    private static volatile String cachedKey = "";
+    private static final Object cacheLock = new Object();
+
+    public static Prepare prepare(Context c, String voice, boolean forceRefresh) throws Exception {
+        String key = voice + "|" + Prefs.get(c).customPath();
+        if (!forceRefresh) {
+            Prepare hit = cached;
+            if (hit != null && key.equals(cachedKey)) return hit;
+        }
+        synchronized (cacheLock) {
+            if (!forceRefresh) {
+                Prepare hit = cached;
+                if (hit != null && key.equals(cachedKey)) return hit;
+            }
+            Prepare p = prepareLocked(c, voice);
+            cached = p;
+            cachedKey = key;
+            return p;
+        }
+    }
+
+    /** 语音包来源可能变了（换了 zip / 文件夹 / 内容被替换）：丢缓存，下次重新解析。 */
+    public static void invalidate() {
+        synchronized (cacheLock) { cached = null; cachedKey = ""; }
+    }
+
+    private static Prepare prepareLocked(Context c, String voice) throws Exception {
         VoiceSource src = resolve(c, voice);
         File root = Io.ensureDir(dir(c));
         Io.ensureDir(new File(root, BASE + "/frontend/g2p/mnc"));

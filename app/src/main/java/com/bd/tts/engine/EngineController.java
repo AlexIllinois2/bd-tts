@@ -70,6 +70,8 @@ public final class EngineController {
 
     /** 规则 / 音色 / 语音源变了就调用，下一次合成会重新 materialize + 重建引擎。 */
     public synchronized void invalidate() {
+        // 语音包解析缓存也一并丢弃：换了 zip / 文件夹 / 音色都要重新镜像。
+        com.bd.tts.source.ResourceRoot.invalidate();
         appliedGeneration = -1;
         destroyNative();
         status = "已失效，等待下一次合成重建";
@@ -136,6 +138,48 @@ public final class EngineController {
                                     int ratePercent, int pitchPercent) throws Exception {
         if (!bookMode) enterBookMode();
         return synthesize(text, profile, ratePercent, pitchPercent);
+    }
+
+    /**
+     * 听书流式合成：引擎每产出一块 PCM 就经 sink.onPcm 转发（引擎回调线程，
+     * 实现方须线程安全）。注音链路与 {@link #doSynthesize} 的 mtts 分支完全一致。
+     * 逐块转发让播放与生成重叠，句间隔只剩引擎出首块的延迟（几百毫秒）。
+     */
+    public void synthesizeForBookStream(String text, SoundProfile profile,
+                                        int ratePercent, int pitchPercent,
+                                        PcmSink sink) throws Exception {
+        if (!Speakable.hasReadable(text)) {
+            byte[] silence = Speakable.shortSilence();
+            sink.onPcm(silence, silence.length);
+            return;
+        }
+        if (!bookMode) enterBookMode();
+        SoundProfile p = profile == null ? SoundProfiles.active(app) : profile;
+        synchronized (synthLock) {
+            String annotated = TextFrontend.annotate(app, text);
+            if (annotated != null) text = annotated;
+            PinyinInline.Result py = PinyinInline.convert(text);
+            String plainAnnotated = text;
+            if (py.ssml) text = py.text;
+            Prefs prefs = Prefs.get(app);
+            long t0 = System.currentTimeMillis();
+            try {
+                ResourceRoot.Prepare prep = ResourceRoot.prepare(app, prefs.voice());
+                voices = prep.voices;
+                String mttsText = py.ssml ? text : plainAnnotated;
+                String mttsType = py.ssml ? "ssml" : "plain";
+                android.util.Log.i(TAG, "mtts 流式送引擎 type=" + mttsType
+                        + " text=" + (mttsText.length() > 80 ? mttsText.substring(0, 80) + "…" : mttsText));
+                MttsRuntime.get(app).stream(mttsText, prep.root.getAbsolutePath(),
+                        prefs.voice(), 90000, mttsType, sink);
+                lastBackend = "mtts";
+                lastSynthMs = System.currentTimeMillis() - t0;
+                status = "mtts 流式 · " + prep.sourceId;
+            } catch (Exception e) {
+                status = "mtts 流式失败：" + e.getMessage();
+                throw e;
+            }
+        }
     }
 
     private void destroyNative() {

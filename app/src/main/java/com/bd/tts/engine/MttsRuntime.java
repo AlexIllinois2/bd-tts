@@ -67,8 +67,10 @@ public final class MttsRuntime {
     private String cachedVoice = "";
     private String cachedVoiceRoot = "";
     private String cachedTextType = "";
-    // 回调可能来自引擎 native 线程；每次 synth 用新容器，字段被 handler 读取。
+    // 回调可能来自引擎 native 线程；每次 synth / stream 用新容器，字段被 handler 读取。
+    // 收集模式（synth）写 currentChunks；流式模式（stream）写 currentSink（逐块转发）。
     private volatile List<byte[]> currentChunks;
+    private volatile PcmSink currentSink;
     private volatile int[] currentState;
 
     private MttsRuntime(Context c) { this.app = c.getApplicationContext(); }
@@ -170,78 +172,15 @@ public final class MttsRuntime {
 
         // 每次合成独立收集 PCM / 结束标志；handler 读字段，换 handle 时旧回调已随 destroy 失效。
         final List<byte[]> chunks = new ArrayList<>();
-        final int[] state = {0, 0}; // 0=end, 1=error
+        final int[] state = new int[3]; // 0=end, 1=error, 2=已收 PCM 块数
         currentChunks = chunks;
+        currentSink = null;
         currentState = state;
-        Object cb = java.lang.reflect.Proxy.newProxyInstance(mttsLoader, new Class<?>[]{cbClass},
-                (proxy, method, args) -> {
-                    if ("onSpeechMessage".equals(method.getName()) && args != null && args.length >= 2) {
-                        int msgType = (Integer) args[0];
-                        byte[] data = (byte[]) args[1];
-                        List<byte[]> sink = currentChunks;
-                        int[] st = currentState;
-                        if (sink == null || st == null) return null;
-                        if (msgType == 1400 && data != null && data.length > 0) sink.add(data);
-                        else if (msgType == 1409) st[0] = 1;
-                        else if (msgType == 1003 && sink.isEmpty()) st[1] = 1;
-                    }
-                    return null;
-                });
+        Object cb = newCb();
 
-        boolean rebuilt = false;
+        boolean rebuilt;
         try {
-            if (cachedBridge == null || cachedHandle <= 0
-                    || !useVoice.equals(cachedVoice) || !voiceRoot.equals(cachedVoiceRoot)) {
-                if (cachedHandle > 0) {
-                    try { mDestroyEngine.invoke(cachedBridge, cachedHandle); } catch (Throwable ignored) {}
-                }
-                cachedHandle = -1L;
-                Object loader = mGetInstance.invoke(null);
-                cachedBridge = mCreateBridge.invoke(loader);
-                cachedHandle = (Long) mCreateEngine.invoke(cachedBridge, cb);
-                Log.i(TAG, "create engine handle=" + cachedHandle + " voice=" + useVoice);
-
-                mSetInt.invoke(cachedBridge, cachedHandle, "tts_work_mode", 2048);
-                mSetStr.invoke(cachedBridge, cachedHandle, "engine_name", "tts");
-                mSetStr.invoke(cachedBridge, cachedHandle, "authenticate_type", "pre_bind");
-                mSetStr.invoke(cachedBridge, cachedHandle, "license_directory", voiceRoot);
-                mSetStr.invoke(cachedBridge, cachedHandle, "tts_scenario", "novel");
-                mSetStr.invoke(cachedBridge, cachedHandle, "tts_text_type", type);
-                mSetBool.invoke(cachedBridge, cachedHandle, "tts_enable_progress", true);
-                mSetBool.invoke(cachedBridge, cachedHandle, "prevent_player_creation", true);
-                mSetStr.invoke(cachedBridge, cachedHandle, "tts_voice_offline", "other");
-                mSetStr.invoke(cachedBridge, cachedHandle, "tts_voice_type_offline", useVoice);
-                mSetStr.invoke(cachedBridge, cachedHandle, "tracking_data_path", voiceRoot);
-                mSetStr.invoke(cachedBridge, cachedHandle, "settings_file_dir", voiceRoot);
-                mSetInt.invoke(cachedBridge, cachedHandle, "tts_rate", 24000);
-                mSetInt.invoke(cachedBridge, cachedHandle, "sample_rate", 24000);
-                mSetInt.invoke(cachedBridge, cachedHandle, "custom_sample_rate", 24000);
-                mSetInt.invoke(cachedBridge, cachedHandle, "tts_pitch", 10);
-                mSetInt.invoke(cachedBridge, cachedHandle, "tts_with_frontend", 0);
-                mSetStr.invoke(cachedBridge, cachedHandle, "tts_frontend_type", "tnSimple");
-                mSetInt.invoke(cachedBridge, cachedHandle, "tts_data_callback_mode", 2);
-                mSetBool.invoke(cachedBridge, cachedHandle, "tts_enable_player", false);
-                mSetBool.invoke(cachedBridge, cachedHandle, "use_async", false);
-                mSetBool.invoke(cachedBridge, cachedHandle, "tts_enable_dump", false);
-                mSetBool.invoke(cachedBridge, cachedHandle, "enable_ws_reconnect", false);
-                mSetBool.invoke(cachedBridge, cachedHandle, "tts_limit_cpu_usage", false);
-                // 关键：volume/speed 必须为有效值，否则全零静音。
-                mSetInt.invoke(cachedBridge, cachedHandle, "tts_speed", 10);
-                mSetInt.invoke(cachedBridge, cachedHandle, "tts_volume", 100);
-                mSetStr.invoke(cachedBridge, cachedHandle, "log_level", "WARN");
-
-                String resJson = "{\"base\":\"" + voiceRoot + "/" + ResourceRootLike.BASE
-                        + "\",\"voice\":[{\"" + useVoice + "\":\"" + voiceRoot + "/" + useVoice + "\"}]}";
-                mSetStr.invoke(cachedBridge, cachedHandle, "tts_off_resource_path", resJson);
-
-                int initRet = (Integer) mInitEngine.invoke(cachedBridge, cachedHandle, null);
-                Log.i(TAG, "initRet=" + initRet);
-                if (initRet != 0) throw new IllegalStateException("initEngineToNative=" + initRet);
-                cachedVoice = useVoice;
-                cachedVoiceRoot = voiceRoot;
-                cachedTextType = type;
-                rebuilt = true;
-            }
+            rebuilt = ensureEngine(cb, voiceRoot, useVoice, type);
 
             // 复用 handle 时只需同步文本类型（plain/ssml 可能随句子变化）与文本。
             if (!rebuilt && !type.equals(cachedTextType)) {
@@ -252,11 +191,8 @@ public final class MttsRuntime {
             mSendDirective.invoke(cachedBridge, cachedHandle, 1000, "");
             mSendDirective.invoke(cachedBridge, cachedHandle, 1400, "");
 
-            long deadline = System.currentTimeMillis() + timeoutMs;
-            while (state[0] == 0 && state[1] == 0 && System.currentTimeMillis() < deadline) {
-                Thread.sleep(10);
-            }
-            Log.i(TAG, "wait: end=" + state[0] + " err=" + state[1] + " chunks=" + chunks.size()
+            waitDone(state, timeoutMs);
+            Log.i(TAG, "wait: end=" + state[0] + " err=" + state[1] + " chunks=" + state[2]
                     + " reused=" + !rebuilt);
 
             int total = 0;
@@ -266,15 +202,159 @@ public final class MttsRuntime {
             for (byte[] b : chunks) { System.arraycopy(b, 0, out, off, b.length); off += b.length; }
             if (state[1] == 1 && out.length == 0) throw new IllegalStateException("引擎报错且无 PCM");
             // 超时 / 报错的 handle 不可信，下次合成强制重建，避免卡在坏实例上。
-            if (state[0] == 0 || state[1] == 1) {
-                try { mDestroyEngine.invoke(cachedBridge, cachedHandle); } catch (Throwable ignored) {}
-                cachedHandle = -1L;
-            }
+            if (state[0] == 0 || state[1] == 1) destroyCached();
             return out;
         } finally {
             currentChunks = null;
+            currentSink = null;
             currentState = null;
         }
+    }
+
+    /**
+     * 流式合成：引擎每产出一块 PCM 就通过 sink.onPcm 转发（引擎回调线程调用，
+     * 实现方须自行保证线程安全 / 背压），不等整句合成完。听书播放用这个：
+     * 引擎生成长句只有 ~1.2x 实时，整段收集式流水线注定追不上播放，句间隔就出在这里。
+     * 正常结束时方法返回；报错 / 超时抛异常（已转发的前缀块由调用方决定去留）。
+     */
+    public synchronized void stream(final String text, final String voiceRoot,
+                                    final String voice, int timeoutMs,
+                                    final String textType, final PcmSink sink) throws Exception {
+        if (!init()) throw new IllegalStateException("MttsRuntime 未就绪: " + lastError);
+        final String useVoice = (voice == null || voice.trim().isEmpty()) ? VOICE : voice.trim();
+        final String type = textType == null ? "plain" : textType;
+
+        final int[] state = new int[3];
+        currentChunks = null;
+        currentSink = sink;
+        currentState = state;
+        Object cb = newCb();
+
+        boolean rebuilt;
+        try {
+            rebuilt = ensureEngine(cb, voiceRoot, useVoice, type);
+            if (!rebuilt && !type.equals(cachedTextType)) {
+                mSetStr.invoke(cachedBridge, cachedHandle, "tts_text_type", type);
+                cachedTextType = type;
+            }
+            mSetStr.invoke(cachedBridge, cachedHandle, "tts_text", text);
+            mSendDirective.invoke(cachedBridge, cachedHandle, 1000, "");
+            mSendDirective.invoke(cachedBridge, cachedHandle, 1400, "");
+
+            waitDone(state, timeoutMs);
+            Log.i(TAG, "stream: end=" + state[0] + " err=" + state[1] + " chunks=" + state[2]
+                    + " reused=" + !rebuilt);
+            if (state[1] == 1) throw new IllegalStateException("引擎报错（已转发 " + state[2] + " 块）");
+            if (state[0] == 0) {
+                destroyCached();   // 超时的 handle 不可信
+                throw new java.util.concurrent.TimeoutException("引擎 " + timeoutMs + "ms 未结束");
+            }
+        } catch (InterruptedException ie) {
+            destroyCached();       // 被打断：handle 可能还在生成，弃用
+            throw ie;
+        } finally {
+            currentChunks = null;
+            currentSink = null;
+            currentState = null;
+        }
+    }
+
+    /** 等引擎结束：end / err 置位或超时。被打断时抛 InterruptedException。 */
+    private void waitDone(final int[] state, int timeoutMs) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (state[0] == 0 && state[1] == 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10);
+        }
+    }
+
+    /** 回调代理：读 volatile 容器，收集模式存 chunks，流式模式转发 sink。 */
+    private Object newCb() {
+        return java.lang.reflect.Proxy.newProxyInstance(mttsLoader, new Class<?>[]{cbClass},
+                (proxy, method, args) -> {
+                    if ("onSpeechMessage".equals(method.getName()) && args != null && args.length >= 2) {
+                        int msgType = (Integer) args[0];
+                        byte[] data = (byte[]) args[1];
+                        List<byte[]> sink = currentChunks;
+                        PcmSink streamSink = currentSink;
+                        int[] st = currentState;
+                        if (st == null) return null;
+                        if (msgType == 1400 && data != null && data.length > 0) {
+                            st[2]++;
+                            if (streamSink != null) streamSink.onPcm(data, data.length);
+                            else if (sink != null) sink.add(data);
+                        } else if (msgType == 1409) {
+                            st[0] = 1;
+                        } else if (msgType == 1003 && st[2] == 0) {
+                            st[1] = 1;
+                        }
+                    }
+                    return null;
+                });
+    }
+
+    private void destroyCached() {
+        if (cachedBridge != null && cachedHandle > 0) {
+            try { mDestroyEngine.invoke(cachedBridge, cachedHandle); } catch (Throwable ignored) {}
+        }
+        cachedHandle = -1L;
+    }
+
+    /**
+     * 确保 cachedHandle 可用（音色 / 资源根 / 首次调用时重建），返回是否新建。
+     * 新建时全量设置选项并 initEngineToNative（模型加载 0.5~3.5s，能复用就复用）。
+     */
+    private boolean ensureEngine(Object cb, String voiceRoot, String useVoice,
+                                 String type) throws Exception {
+        if (cachedBridge != null && cachedHandle > 0
+                && useVoice.equals(cachedVoice) && voiceRoot.equals(cachedVoiceRoot)) {
+            return false;
+        }
+        destroyCached();
+        Object loader = mGetInstance.invoke(null);
+        cachedBridge = mCreateBridge.invoke(loader);
+        cachedHandle = (Long) mCreateEngine.invoke(cachedBridge, cb);
+        Log.i(TAG, "create engine handle=" + cachedHandle + " voice=" + useVoice);
+
+        mSetInt.invoke(cachedBridge, cachedHandle, "tts_work_mode", 2048);
+        mSetStr.invoke(cachedBridge, cachedHandle, "engine_name", "tts");
+        mSetStr.invoke(cachedBridge, cachedHandle, "authenticate_type", "pre_bind");
+        mSetStr.invoke(cachedBridge, cachedHandle, "license_directory", voiceRoot);
+        mSetStr.invoke(cachedBridge, cachedHandle, "tts_scenario", "novel");
+        mSetStr.invoke(cachedBridge, cachedHandle, "tts_text_type", type);
+        mSetBool.invoke(cachedBridge, cachedHandle, "tts_enable_progress", true);
+        mSetBool.invoke(cachedBridge, cachedHandle, "prevent_player_creation", true);
+        mSetStr.invoke(cachedBridge, cachedHandle, "tts_voice_offline", "other");
+        mSetStr.invoke(cachedBridge, cachedHandle, "tts_voice_type_offline", useVoice);
+        mSetStr.invoke(cachedBridge, cachedHandle, "tracking_data_path", voiceRoot);
+        mSetStr.invoke(cachedBridge, cachedHandle, "settings_file_dir", voiceRoot);
+        mSetInt.invoke(cachedBridge, cachedHandle, "tts_rate", 24000);
+        mSetInt.invoke(cachedBridge, cachedHandle, "sample_rate", 24000);
+        mSetInt.invoke(cachedBridge, cachedHandle, "custom_sample_rate", 24000);
+        mSetInt.invoke(cachedBridge, cachedHandle, "tts_pitch", 10);
+        mSetInt.invoke(cachedBridge, cachedHandle, "tts_with_frontend", 0);
+        mSetStr.invoke(cachedBridge, cachedHandle, "tts_frontend_type", "tnSimple");
+        mSetInt.invoke(cachedBridge, cachedHandle, "tts_data_callback_mode", 2);
+        mSetBool.invoke(cachedBridge, cachedHandle, "tts_enable_player", false);
+        mSetBool.invoke(cachedBridge, cachedHandle, "use_async", false);
+        mSetBool.invoke(cachedBridge, cachedHandle, "tts_enable_dump", false);
+        mSetBool.invoke(cachedBridge, cachedHandle, "enable_ws_reconnect", false);
+        mSetBool.invoke(cachedBridge, cachedHandle, "tts_limit_cpu_usage", false);
+        // 关键：volume/speed 必须为有效值，否则全零静音。
+        mSetInt.invoke(cachedBridge, cachedHandle, "tts_speed", 10);
+        mSetInt.invoke(cachedBridge, cachedHandle, "tts_volume", 100);
+        mSetStr.invoke(cachedBridge, cachedHandle, "log_level", "WARN");
+
+        String resJson = "{\"base\":\"" + voiceRoot + "/" + ResourceRootLike.BASE
+                + "\",\"voice\":[{\"" + useVoice + "\":\"" + voiceRoot + "/" + useVoice + "\"}]}";
+        mSetStr.invoke(cachedBridge, cachedHandle, "tts_off_resource_path", resJson);
+
+        int initRet = (Integer) mInitEngine.invoke(cachedBridge, cachedHandle, null);
+        Log.i(TAG, "initRet=" + initRet);
+        if (initRet != 0) throw new IllegalStateException("initEngineToNative=" + initRet);
+        cachedVoice = useVoice;
+        cachedVoiceRoot = voiceRoot;
+        cachedTextType = type;
+        return true;
     }
 
     /** 避免为拿一个 "zh-cn" 常量而编译期依赖 ResourceRoot（这里只是字符串）。 */

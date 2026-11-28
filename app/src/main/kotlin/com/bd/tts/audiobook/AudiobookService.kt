@@ -20,14 +20,15 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.bd.tts.engine.EngineController
+import com.bd.tts.engine.PcmSink
 import com.bd.tts.sound.Knobs
 import com.bd.tts.sound.SoundProfiles
 import com.bd.tts.sound.StereoWiden
 import com.bd.tts.ui.MainActivity
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * 听书前台播放服务：把一行按句末标点切句、长句再切片段，**逐片段**合成播放。
@@ -63,12 +64,9 @@ class AudiobookService : Service() {
         private const val MAX_SYNTH_CHARS = 2000
         /** 进度每 3 秒落盘一次即可；行切换 / 暂停 / 停止时强制落盘。 */
         private const val SAVE_INTERVAL_MS = 3000L
-        /** 行内进度最多 8fps 推给 Compose，避免每写 8KB 就触发一次重组。 */
-        private const val FRACTION_UI_INTERVAL_MS = 120L
         /**
-         * 预合成队列容量：领先播放位置这么多个片段。长句合成可能要数秒，
-         * 队列越深越能扛住长句，但 PCM 常驻内存（16-bit/24kHz，长片段单片可达数百 KB），
-         * 8 片是体积与流畅度的折中。播得慢时 producer 停在队列满处，不会无限增长。
+         * 预合成队列容量：领先播放位置这么多个片段。流式模式下每块 PCM 约 350ms，
+         * 8 块 ≈ 2.8s 缓冲；播得慢时 producer 停在队列满处，不会无限增长。
          */
         private const val PREFETCH_QUEUE_SIZE = 8
 
@@ -117,6 +115,7 @@ class AudiobookService : Service() {
     @Volatile private var fileSize = 0L        // 文件总字节数
     @Volatile private var currentReader: TtsBookReader? = null
     private var lastPublishedLine = -1L        // worker 已发布显示文本的行首，避免同行重复更新
+    private var lastPublishedSeq = -1L         // worker 已发布 UI 的片段 seq：流式块只在句首刷一次
 
     /**
      * 一个朗读片段：行号 + 行首字节偏移 + 行内句号 + 句内片段号 + 全局序号。
@@ -135,9 +134,10 @@ class AudiobookService : Service() {
         val lineText: String      // 本行显示文本（去注音），worker 播放时发布给 UI
     )
 
-    /** 已合成好的片段；带代数 + seq + 文本三重校验，跳行/停止后整队作废。 */
+    /** 已合成好的片段；带代数 + seq + 文本三重校验，跳行/停止后整队作废。
+     *  pcm 为空且 drain=true 是「排空哨兵」：等常驻 AudioTrack 把已写入的音频播完。 */
     private data class ReadyPcm(
-        val g: Int, val unit: PlayUnit, val pcm: ByteArray
+        val g: Int, val unit: PlayUnit, val pcm: ByteArray, val drain: Boolean = false
     )
 
     /** 有界流水线队列：满时 producer 阻塞，形成背压。 */
@@ -149,7 +149,6 @@ class AudiobookService : Service() {
     private val seqCounter = AtomicInteger(0)
 
     private var lastSaveMs = 0L
-    private var lastFractionUiMs = 0L
     private var session: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -493,55 +492,84 @@ class AudiobookService : Service() {
         val q = queue ?: return
         while (g == gen.get() && !Thread.currentThread().isInterrupted) {
             val unit = cursor.next() ?: break
-            val pcm = try {
-                synthesize(unit.text)
+            try {
+                streamUnit(g, unit, q)
+            } catch (e: InterruptedException) {
+                return   // 跳行 / 停止：静默退出，不算错误
             } catch (t: Throwable) {
                 Log.e(TAG, "第 ${unit.line + 1} 行片段合成失败", t)
                 producerError = "朗读失败：${t.message}"
                 return
             }
             if (g != gen.get()) return
-            try {
-                q.put(ReadyPcm(g, unit, pcm))   // 满则阻塞，形成背压
-            } catch (e: InterruptedException) {
-                return
-            }
         }
     }
 
-    /** worker：只从队列取已合成片段播放，不再触碰引擎，因此不会被合成耗时拖住。 */
+    /**
+     * 流式合成一个片段：引擎每产出一块 PCM 就 offer 进队列（worker 拿到即播），
+     * 不再等整句合成完。整段收集式流水线的吞吐受限于引擎生成速度（实测长句
+     * 只有 ~1.2x 实时），句间隔就是这么来的；流式让播放与生成重叠，间隔只剩
+     * 引擎出首块的延迟。结束后补一个排空哨兵，worker 等本句真正播完再进下一句。
+     * offer 带超时 + 代数检查：跳行 / 停止时丢弃剩余块，不把引擎回调线程堵死。
+     */
+    private fun streamUnit(g: Int, unit: PlayUnit, q: ArrayBlockingQueue<ReadyPcm>) {
+        EngineController.get(this).synthesizeForBookStream(
+            unit.text.take(MAX_SYNTH_CHARS), SoundProfiles.active(this), 100, 100,
+            PcmSink { pcm, _ ->
+                if (pcm.isEmpty()) return@PcmSink
+                val item = ReadyPcm(g, unit, pcm)
+                while (!q.offer(item, 250, TimeUnit.MILLISECONDS)) {
+                    if (g != gen.get()) return@PcmSink   // 代数已变：丢弃剩余块
+                }
+            })
+        val flush = ReadyPcm(g, unit, ByteArray(0), drain = true)
+        while (!q.offer(flush, 250, TimeUnit.MILLISECONDS)) {
+            if (g != gen.get()) return
+        }
+    }
+
+    /** worker：从队列取流式 PCM 块播放；排空哨兵处等本句播完再进下一句。 */
     private fun runBook(g: Int) {
         val q = queue ?: return
-        while (g == gen.get()) {
-            val ready = try {
-                q.take()   // 队列空时等待 producer
-            } catch (e: InterruptedException) {
-                return
-            }
-            if (g != gen.get() || ready.g != g) continue
-            val unit = ready.unit
-            if (unit.seq < 0) break   // 结束哨兵：读完或 producer 失败
-            lineIndex = unit.line
-            sentenceIndex = unit.sentence
-            byteOffset = unit.lineStart
-            savePositionIfDue()
-            if (unit.lineStart != lastPublishedLine) {
-                lastPublishedLine = unit.lineStart
-                publishLineText(unit.lineText)
-            }
-            AudiobookState.update {
-                it.copy(
-                    line = unit.line, lineCount = lineCount,
-                    byteOffset = unit.lineStart, sizeBytes = fileSize,
-                    sentence = unit.sentence, sentenceCount = unit.sentenceCount,
-                    fraction = calcFraction(unit, 0f),
-                    preparing = false, playing = !paused, message = ""
-                )
-            }
-            main.post { updateNotification() }
+        try {
+            while (g == gen.get()) {
+                val ready = try {
+                    q.take()   // 队列空时等待 producer
+                } catch (e: InterruptedException) {
+                    return
+                }
+                if (g != gen.get() || ready.g != g) continue
+                val unit = ready.unit
+                if (unit.seq < 0) break   // 结束哨兵：读完或 producer 失败
+                lineIndex = unit.line
+                sentenceIndex = unit.sentence
+                byteOffset = unit.lineStart
+                savePositionIfDue()
+                // 同一句的几十个流式 PCM 块共用同一个 unit：UI 只在句首发布一次，
+                // 否则进度条会随每块来回抖动。
+                if (unit.seq != lastPublishedSeq) {
+                    lastPublishedSeq = unit.seq
+                    if (unit.lineStart != lastPublishedLine) {
+                        lastPublishedLine = unit.lineStart
+                        publishLineText(unit.lineText)
+                    }
+                    AudiobookState.update {
+                        it.copy(
+                            line = unit.line, lineCount = lineCount,
+                            byteOffset = unit.lineStart, sizeBytes = fileSize,
+                            sentence = unit.sentence, sentenceCount = unit.sentenceCount,
+                            fraction = calcFraction(unit, 0f),
+                            preparing = false, playing = !paused, message = ""
+                        )
+                    }
+                    main.post { updateNotification() }
+                }
 
-            if (!waitWhilePaused(g) || g != gen.get()) return
-            if (!playPcm(g, ready.pcm, unit) || g != gen.get()) return
+                if (!waitWhilePaused(g) || g != gen.get()) return
+                if (!playPcm(g, ready.pcm, unit, ready.drain) || g != gen.get()) return
+            }
+        } finally {
+            releaseTrack()
         }
 
         if (g == gen.get()) {
@@ -561,11 +589,6 @@ class AudiobookService : Service() {
             catch (t: Throwable) { Log.w(TAG, "退出无规则听书模式失败：${t.message}") }
         }.apply { isDaemon = true }.start()
     }
-
-    private fun synthesize(text: String): ByteArray =
-        EngineController.get(this).synthesizeForBook(
-            text.take(MAX_SYNTH_CHARS), SoundProfiles.active(this), 100, 100
-        )
 
     /**
      * 全书行进度 = (行号 + 行内比例) / 总行数。chunkProgress 是本片段已播放比例 0..1。
@@ -595,20 +618,21 @@ class AudiobookService : Service() {
             BookPrefs.savePosition(this, id, lineIndex, sentenceIndex, lineCount)
     }
 
-    /** WRITE_NON_BLOCKING + 显式 pause：暂停和拖动能在片段内部立即生效。 */
-    private fun playPcm(g: Int, pcm: ByteArray, unit: PlayUnit): Boolean {
-        val profile = SoundProfiles.active(this)
-        val widener = StereoWiden(profile.intOf(Knobs.K_STEREO_WIDTH), 24000)
-        val stereo = widener.active()
-        val data = if (stereo) widener.widen(pcm, pcm.size) else pcm
-        val channels = if (stereo) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+    // worker 常驻 AudioTrack：流式播放每句会来几十个 PCM 块，逐块建/销 track
+    // 会有杂音与延迟，整个播放会话复用同一个实例（声道配置变化时重建）。
+    private var track: AudioTrack? = null
+    private var trackFrameBytes = 0          // 0=未建；2=mono；4=stereo
+    private var writtenFrames = 0L           // 累计写入帧数（排空判据）
+
+    private fun ensureTrack(stereo: Boolean): AudioTrack? {
         val frameBytes = if (stereo) 4 else 2
+        val cur = track
+        if (cur != null && trackFrameBytes == frameBytes) return cur
+        releaseTrack()
+        val channels = if (stereo) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBuf = AudioTrack.getMinBufferSize(24000, channels, AudioFormat.ENCODING_PCM_16BIT)
-        if (minBuf <= 0) {
-            AudiobookState.update { it.copy(message = "音频设备不可用（minBuffer=$minBuf）") }
-            return false
-        }
-        val track = AudioTrack.Builder()
+        if (minBuf <= 0) return null
+        val built = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -616,69 +640,105 @@ class AudiobookService : Service() {
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(24000).setChannelMask(channels).build())
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(max(minBuf, 8192)).build()
+            .setBufferSizeInBytes(max(minBuf, 32768)).build()
+        track = built
+        trackFrameBytes = frameBytes
+        writtenFrames = 0L
+        return built
+    }
 
+    private fun releaseTrack() {
+        track?.let {
+            try { it.pause() } catch (_: Throwable) {}
+            try { it.flush() } catch (_: Throwable) {}
+            try { it.stop() } catch (_: Throwable) {}
+            try { it.release() } catch (_: Throwable) {}
+        }
+        track = null
+        trackFrameBytes = 0
+        writtenFrames = 0L
+    }
+
+    /**
+     * 流式播放：PCM 块直接写入常驻 AudioTrack；drain=true（排空哨兵）时等
+     * 已写入音频全部播完才进入下一句。WRITE_NON_BLOCKING + 显式 pause：
+     * 暂停和拖动能在片段内部立即生效。
+     */
+    private fun playPcm(g: Int, pcm: ByteArray, unit: PlayUnit, drain: Boolean): Boolean {
+        if (pcm.isNotEmpty()) {
+            val profile = SoundProfiles.active(this)
+            val widener = StereoWiden(profile.intOf(Knobs.K_STEREO_WIDTH), 24000)
+            val stereo = widener.active()
+            val data = if (stereo) widener.widen(pcm, pcm.size) else pcm
+            val frameBytes = if (stereo) 4 else 2
+            val t = ensureTrack(stereo)
+            if (t == null) {
+                AudiobookState.update { it.copy(message = "音频设备不可用") }
+                return false
+            }
+            var ok = true
+            try {
+                if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play()
+                var off = 0
+                val chunk = 8192
+                while (off < data.size) {
+                    if (g != gen.get()) { ok = false; break }
+                    if (paused) {
+                        t.pause()
+                        if (!waitWhilePaused(g)) { ok = false; break }
+                        t.play()
+                    }
+                    val n = t.write(data, off, minOf(chunk, data.size - off),
+                        AudioTrack.WRITE_NON_BLOCKING)
+                    when {
+                        n > 0 -> off += n
+                        n == 0 -> if (!sleepShort(10)) { ok = false; break }
+                        else -> { ok = false; break }
+                    }
+                }
+                writtenFrames += data.size / frameBytes
+            } catch (t2: Throwable) {
+                Log.e(TAG, "播放失败", t2)
+                AudiobookState.update { it.copy(message = "播放失败：${t2.message}") }
+                ok = false
+            }
+            if (!ok) return g == gen.get()
+        }
+
+        if (!drain) return true
+
+        // 排空哨兵：等常驻 track 里已写入的音频全部播完才进入下一句。
+        // 余量按缓冲时长 +300ms：旧代码固定 +5000ms 在 playbackHeadPosition
+        // 停滞的机型上会让每句白等 5 秒。再加停滞检测：连续 20 次（200ms）
+        // 进度不动就认定已排空，提前进入下一句。
         var ok = true
         try {
-            track.play()
-            var off = 0
-            val chunk = max(2048, min(8192, minBuf))
-            while (off < data.size) {
-                if (g != gen.get()) { ok = false; break }
-                if (paused) {
-                    track.pause()
-                    if (!waitWhilePaused(g)) { ok = false; break }
-                    track.play()
-                }
-                val n = track.write(data, off, minOf(chunk, data.size - off),
-                    AudioTrack.WRITE_NON_BLOCKING)
-                when {
-                    n > 0 -> {
-                        off += n
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastFractionUiMs >= FRACTION_UI_INTERVAL_MS) {
-                            lastFractionUiMs = now
-                            val chunkProgress = off.toFloat() / maxOf(1, data.size)
-                            AudiobookState.update { it.copy(fraction = calcFraction(unit, chunkProgress)) }
-                        }
-                    }
-                    n == 0 -> if (!sleepShort(10)) { ok = false; break }
-                    else -> { ok = false; break }
-                }
-            }
-            // 数据写完不等于播完，等缓冲排空才进入下一行。
-            // 余量只给 300ms：AudioTrack 排空通常几十毫秒；旧代码 +5000ms 在
-            // playbackHeadPosition 停滞的机型上会让每句白等 5 秒（实测句间隔 >5s）。
-            // 再加停滞检测：连续 20 次（200ms）进度不动就认定已排空，提前进入下一句。
-            val totalFrames = data.size / frameBytes
-            val deadline = SystemClock.elapsedRealtime() +
-                    data.size / (24L * frameBytes) + 300L
+            val t = track ?: return g == gen.get()
+            val bufferedMs = ((writtenFrames - t.playbackHeadPosition) / 24L).coerceAtLeast(0L)
+            val deadline = SystemClock.elapsedRealtime() + bufferedMs + 300L
             var lastPos = -1
             var stagnant = 0
-            while (ok && g == gen.get() && track.playbackHeadPosition < totalFrames
+            while (ok && g == gen.get() && t.playbackHeadPosition.toLong() < writtenFrames
                 && SystemClock.elapsedRealtime() < deadline) {
                 if (paused) {
-                    track.pause()
+                    t.pause()
                     if (!waitWhilePaused(g)) { ok = false; break }
-                    track.play()
+                    t.play()
                     lastPos = -1
                     stagnant = 0
                 } else {
                     if (!sleepShort(10)) { ok = false; break }
-                    val pos = track.playbackHeadPosition
+                    val pos = t.playbackHeadPosition
                     stagnant = if (pos <= lastPos) stagnant + 1 else 0
                     lastPos = pos
                     if (stagnant >= 20) break
                 }
             }
             if (ok) AudiobookState.update { it.copy(fraction = calcFraction(unit, 1f)) }
-        } catch (t: Throwable) {
-            Log.e(TAG, "播放失败", t)
-            AudiobookState.update { it.copy(message = "播放失败：${t.message}") }
+        } catch (t2: Throwable) {
+            Log.e(TAG, "排空失败", t2)
+            AudiobookState.update { it.copy(message = "播放失败：${t2.message}") }
             ok = false
-        } finally {
-            try { track.stop() } catch (_: Throwable) {}
-            try { track.release() } catch (_: Throwable) {}
         }
         return ok && g == gen.get()
     }

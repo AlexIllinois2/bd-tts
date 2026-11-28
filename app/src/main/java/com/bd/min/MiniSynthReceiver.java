@@ -36,15 +36,18 @@ public final class MiniSynthReceiver extends BroadcastReceiver {
         final String text = intent.getStringExtra("text");
         final String textType = intent.getStringExtra("texttype");
         final boolean raw = intent.getBooleanExtra("raw", false);
+        final boolean stream = intent.getBooleanExtra("stream", false);
         final Context app = context.getApplicationContext();
-        log(app, "START text=" + text + " texttype=" + textType + " raw=" + raw);
+        log(app, "START text=" + text + " texttype=" + textType + " raw=" + raw
+                + " stream=" + stream);
         HandlerThread ht = new HandlerThread("MiniSynth");
         ht.start();
         new Handler(ht.getLooper()).post(() -> synth(app,
-                text == null ? "今天天气不错。" : text, textType, raw));
+                text == null ? "今天天气不错。" : text, textType, raw, stream));
     }
 
-    private static void synth(Context ctx, String rawText, String textType, boolean raw) {
+    private static void synth(Context ctx, String rawText, String textType,
+                              boolean raw, boolean stream) {
         try {
             // 清空状态文件
             new FileOutputStream(STATUS, false).close();
@@ -68,11 +71,33 @@ public final class MiniSynthReceiver extends BroadcastReceiver {
             log(ctx, "voiceRoot=" + voiceRoot + " source=" + prep.sourceId);
 
             MttsRuntime rt = MttsRuntime.get(ctx);
-            byte[] pcm = rt.synth(text, voiceRoot, voice, 30000, textType);
-            log(ctx, "pcmBytes=" + (pcm == null ? -1 : pcm.length) + " ready=" + rt.isReady());
-
-            if (pcm != null && pcm.length > 0) {
-                try (OutputStream os = new FileOutputStream(PCM, false)) { os.write(pcm); }
+            long t0 = android.os.SystemClock.elapsedRealtime();
+            if (stream) {
+                // 流式验证：逐块记录「第 n 块 / 距开始 ms / 字节数」，能直接看出
+                // 首块延迟与生成节奏（听书播放路径用的就是这条）。
+                final int[] n = {0};
+                java.util.List<byte[]> all = new java.util.ArrayList<>();
+                rt.stream(text, voiceRoot, voice, 30000, textType, (buf, len) -> {
+                    n[0]++;
+                    all.add(java.util.Arrays.copyOf(buf, len));
+                    log(ctx, "chunk#" + n[0] + " t=" + (android.os.SystemClock.elapsedRealtime() - t0)
+                            + "ms bytes=" + len);
+                });
+                int total = 0;
+                for (byte[] b : all) total += b.length;
+                log(ctx, "streamDone chunks=" + n[0] + " total=" + total);
+                if (total > 0) {
+                    byte[] out = new byte[total];
+                    int off = 0;
+                    for (byte[] b : all) { System.arraycopy(b, 0, out, off, b.length); off += b.length; }
+                    try (OutputStream os = new FileOutputStream(PCM, false)) { os.write(out); }
+                }
+            } else {
+                byte[] pcm = rt.synth(text, voiceRoot, voice, 30000, textType);
+                log(ctx, "pcmBytes=" + (pcm == null ? -1 : pcm.length) + " ready=" + rt.isReady());
+                if (pcm != null && pcm.length > 0) {
+                    try (OutputStream os = new FileOutputStream(PCM, false)) { os.write(pcm); }
+                }
             }
             log(ctx, "DONE");
         } catch (Throwable t) {
