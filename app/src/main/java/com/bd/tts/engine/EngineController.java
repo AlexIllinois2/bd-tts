@@ -157,7 +157,9 @@ public final class EngineController {
                     applyRules();   // 按当前场景落盘规则内容（听书期间不会被 prewarm 抢到锁）
                     int gen = p.generation();
                     if (gen <= 0 || p.host2DaemonGeneration() == gen) return;
-                    if (Prefs.BACKEND_INPROCESS.equals(p.backend())) return;   // 不用常驻引擎
+                    // mtts / inprocess（兼容别名）都走进程内真 JNIEnv，不碰 host2 常驻引擎
+                    if (Prefs.BACKEND_MTTS.equals(p.backend())
+                            || Prefs.BACKEND_INPROCESS.equals(p.backend())) return;
                     boolean wasRunning = Host2Daemon.reachable(app);
                     if (!wasRunning && !Prefs.BACKEND_HOST2.equals(p.backend())) {
                         // daemon 本来就没在跑：AUTO 用户下次合成会按需冷启（自然带新规则），
@@ -320,45 +322,13 @@ public final class EngineController {
         long t0 = System.currentTimeMillis();
         lastOptions = options == null || options.isEmpty() ? "（无扩展选项）" : options.toString();
 
-        // 崩溃守护：AUTO 下只要上次死在 native，就不再尝试进程内后端。
-        // 本次启动以来已确认进程内引擎不可用（加载失败 / 冒烟 0 字节）时同理，
-        // 别再进去撞一次 SIGSEGV。用户显式强选 inprocess 时仍可重试。
-        boolean guarded = mode.equals(Prefs.BACKEND_AUTO)
-                && (p.inprocessCrashed() || !nativeUsable);
-        if (guarded) status = "进程内 JNI 已禁用（上次崩溃/初始化失败），AUTO 直接走 host2"
-                + "（诊断页可强选 inprocess 重试）";
-
-        if (!guarded && (mode.equals(Prefs.BACKEND_AUTO) || mode.equals(Prefs.BACKEND_INPROCESS))) {
-            try {
-                p.inprocessInflight(true);      // 同步落盘，崩了下次启动能看见
-                byte[] pcm = null;
-                synchronized (this) {           // handle 与 appliedGeneration 的临界区
-                    ensureNative();
-                    pcm = NativeEngine.synthWithOptions(handle, text, speed, pitch, volume,
-                            90000, options == null ? Collections.emptyList() : options);
-                }
-                if (pcm == null || pcm.length == 0)
-                    throw new IllegalStateException("合成无 PCM：" + NativeEngine.lastError());
-                p.inprocessInflight(false);
-                if (p.inprocessCrashed()) p.inprocessCrashed(false);
-                lastBackend = "inprocess";
-                lastSynthMs = System.currentTimeMillis() - t0;
-                return pcm;
-            } catch (Exception e) {
-                p.inprocessInflight(false);     // 能进 catch 说明没崩，标记必须清掉
-                first = e;
-                if (mode.equals(Prefs.BACKEND_INPROCESS)) {
-                    status = "进程内失败：" + e.getMessage();
-                    throw e;
-                }
-                status = "进程内失败，尝试 host2 兼容后端：" + e.getMessage();
-            }
-        }
-
-        // 嫁接链路：内嵌 MultiTTS 运行时 + patch so，用 ART 真 JNIEnv 出声，免 Shizuku/LD_PRELOAD。
-        // 显式强选 mtts 直接走；AUTO 下若进程内失败/被禁用也优先试它，再降级 host2。
-        boolean tryMtts = mode.equals(Prefs.BACKEND_MTTS)
-                || (mode.equals(Prefs.BACKEND_AUTO) && (guarded || first != null));
+        // 进程内朗读统一走嫁接的 mtts 真 JNIEnv（内嵌 dex + patch so，免 Shizuku）。
+        // 旧的 fake_jni.c 假 JNIEnv 已证伪必 SIGSEGV，不再作为任何模式的首选；
+        // inprocess 保留为兼容别名，语义等同 mtts，避免旧设置继续撞假 JNI。
+        // AUTO / MTTS / INPROCESS 都先走 mtts，失败（仅 AUTO）再降级 host2。
+        boolean explicitMtts = mode.equals(Prefs.BACKEND_MTTS)
+                || mode.equals(Prefs.BACKEND_INPROCESS);
+        boolean tryMtts = explicitMtts || mode.equals(Prefs.BACKEND_AUTO);
         if (tryMtts) {
             try {
                 ResourceRoot.Prepare prep = ResourceRoot.prepare(app, p.voice());
@@ -372,7 +342,7 @@ public final class EngineController {
                 return pcm;
             } catch (Exception e) {
                 if (first == null) first = e;
-                if (mode.equals(Prefs.BACKEND_MTTS)) {
+                if (explicitMtts) {
                     status = "mtts 失败：" + e.getMessage();
                     throw e;
                 }
@@ -442,9 +412,9 @@ public final class EngineController {
         Prefs prefs = Prefs.get(app);
         String mode = prefs.backend();
         lastOptions = opts == null || opts.isEmpty() ? "（无扩展选项）" : opts.toString();
-        // 只有显式 BACKEND_HOST2 才强制走这里；AUTO（含 guarded）交给 synthesizeInternal
-        // 统一裁决：它先试 inprocess，再试嫁接的 mtts 真 JNIEnv，最后才降级 host2，
-        // 这样系统 TTS / Legado 的流式路径也能用上免 Shizuku 的 mtts 后端。
+        // 只有显式 BACKEND_HOST2 才强制走这里；AUTO / mtts / inprocess 交给
+        // synthesizeInternal 统一裁决：先走 mtts 真 JNIEnv（免 Shizuku），失败才降级
+        // host2，这样系统 TTS / Legado 的流式路径也能用上嫁接后端。
         // mtts 不支持逐帧流式，会整段返回后由下方一次性 sink.onPcm 回调。
         boolean host2Path = mode.equals(Prefs.BACKEND_HOST2);
         if (host2Path) {

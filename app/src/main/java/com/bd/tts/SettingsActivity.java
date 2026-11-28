@@ -128,7 +128,7 @@ public class SettingsActivity extends Activity {
 
         section(root, "② 引擎运行方式");
         backendSpinner = spinner(root, "后端", new String[]{
-                Prefs.BACKEND_AUTO, Prefs.BACKEND_INPROCESS, Prefs.BACKEND_HOST2});
+                Prefs.BACKEND_AUTO, Prefs.BACKEND_MTTS, Prefs.BACKEND_INPROCESS, Prefs.BACKEND_HOST2});
         rigPath = edit(root, "host2 rig 路径（兼容后端）", Prefs.get(this).host2Rig());
         root.addView(button("保存后端设置", v -> {
             Object s = backendSpinner.getSelectedItem();

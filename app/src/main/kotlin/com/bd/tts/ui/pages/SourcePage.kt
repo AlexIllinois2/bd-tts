@@ -194,8 +194,8 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                     }, Modifier.fillMaxWidth())
                 }
                 DropdownRow(Icons.Default.Settings, "运行后端",
-                    "auto = 进程内 JNI 失败自动降级 host2；inprocess = 支持全部 tts_* 选项",
-                    listOf(Prefs.BACKEND_AUTO, Prefs.BACKEND_INPROCESS, Prefs.BACKEND_HOST2),
+                    "auto = 优先 mtts（免 Shizuku）失败降级 host2；mtts = 内嵌引擎真 JNIEnv；inprocess 同 mtts（兼容别名）；host2 = 需 Shizuku 兜底",
+                    listOf(Prefs.BACKEND_AUTO, Prefs.BACKEND_MTTS, Prefs.BACKEND_INPROCESS, Prefs.BACKEND_HOST2),
                     backend, onSelect = {
                         backend = it; prefs.backend(it); Actions.invalidate(ctx); toast("后端=$it")
                     })

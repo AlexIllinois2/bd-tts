@@ -49,7 +49,18 @@ public final class StreamSynthReceiver extends BroadcastReceiver {
         final String backend = intent.getStringExtra("backend");
         final boolean crash = intent.getBooleanExtra("crash", false);
         final String voice = intent.getStringExtra("voice");
+        final boolean setOnly = intent.getBooleanExtra("setonly", false);
         final Context app = context.getApplicationContext();
+        if (setOnly) {
+            Prefs prefs = Prefs.get(app);
+            if (backend != null && !backend.isEmpty()) prefs.backend(backend);
+            if (voice != null && !voice.isEmpty()) prefs.voice(voice);
+            prefs.inprocessCrashed(false);   // 新裁决不再用假 JNI，清掉遗留守护标志
+            EngineController.get(app).invalidate();
+            log(app, "setonly: backend=" + prefs.backend()
+                    + " voice=" + prefs.voice() + " crash=false");
+            return;
+        }
         HandlerThread ht = new HandlerThread("StreamSynth");
         ht.start();
         new Handler(ht.getLooper()).post(() -> synth(app,
