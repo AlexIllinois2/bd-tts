@@ -19,7 +19,7 @@ import java.util.List;
  * 嫁接的 MultiTTS 引擎运行时：用 ART 真 JNIEnv 调用 patch 过的 libspeechengine.so。
  *
  * <p>为什么需要它：bd-tts 原有的进程内 fake_jni.c 用「假 JNIEnv」模拟宿主，走到合成线程
- * 会因两套 C++ runtime 混用而 SIGSEGV。MultiTTS 本身不需要 Shizuku 就能出声，靠的是
+ * 会因两套 C++ runtime 混用而 SIGSEGV。引擎本体在普通 app 里就能出声，靠的是
  * ART 真 JNIEnv + 类名匹配的 JNI 符号（{@code Java_com_bytedance_speech_speechengine_bridge_
  * SpeechEngineBridge_*}），与 applicationId 无关。本类复刻这套机制：
  * <ol>

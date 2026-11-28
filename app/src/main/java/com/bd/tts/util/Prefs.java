@@ -7,17 +7,11 @@ import android.content.SharedPreferences;
 public final class Prefs {
     public static final String SOURCE_BUNDLED  = "bundled";
     public static final String SOURCE_DIRECTORY = "directory";
-    public static final String SOURCE_SHIZUKU  = "multitts_shizuku";
 
     public static final String BACKEND_AUTO     = "auto";
     public static final String BACKEND_INPROCESS= "inprocess";
-    public static final String BACKEND_HOST2    = "host2_shell";
-    // 嫁接链路：内嵌 MultiTTS dex + patch so，走 ART 真 JNIEnv，免 Shizuku。
     public static final String BACKEND_MTTS     = "mtts";
 
-    public static final String DEFAULT_MULTITTS_ROOT =
-            "/storage/emulated/0/Android/data/org.nobody.multitts/files/voice/bytedance/midu";
-    public static final String DEFAULT_HOST2_RIG = "/data/local/tmp/host2rig";
     public static final String DEFAULT_VOICE = "BV001_24k_streaming";
 
     private static final String FILE = "bd_prefs";
@@ -34,50 +28,6 @@ public final class Prefs {
 
     public String customPath()  { return sp.getString("custom_path", ""); }
     public Prefs customPath(String v){ sp.edit().putString("custom_path", v).apply(); return this; }
-
-    /**
-     * 用户手动选择的 MultiTTS apk（单个 URI / 普通路径）。本 app 自己从
-     * apk 的 lib/arm64-v8a 提取厂商 so，用户不再手动挑 .so 文件。
-     */
-    public String multittsApkPath()      { return sp.getString("multitts_apk_path", ""); }
-    public Prefs multittsApkPath(String v){ sp.edit().putString("multitts_apk_path", v == null ? "" : v).apply(); return this; }
-
-    /**
-     * 旧版「手动选择 so 来源」遗留值，仅供老用户过渡：读第一个条目当 apk 用，
-     * 新界面不再写入。soPath("") 用来在用户重新选 apk 时清掉它。
-     */
-    public String soPath()      { return sp.getString("so_path", ""); }
-    public Prefs soPath(String v){ sp.edit().putString("so_path", v == null ? "" : v).apply(); return this; }
-
-    public String multittsRoot(){ return sp.getString("multitts_root", DEFAULT_MULTITTS_ROOT); }
-    public Prefs multittsRoot(String v){ sp.edit().putString("multitts_root", v).apply(); return this; }
-
-    public String host2Rig()    { return sp.getString("host2_rig", DEFAULT_HOST2_RIG); }
-    public Prefs host2Rig(String v){ sp.edit().putString("host2_rig", v).apply(); return this; }
-
-    // ---- host2 常驻服务（rig/host2_serve --serve） ---------------------------
-    // 默认开启但「可选增强」：rig 里没这个二进制时 Host2ShellBackend 会自动回退一次性 exec。
-    public boolean host2DaemonEnabled(){ return sp.getBoolean("host2_daemon", true); }
-    public Prefs host2DaemonEnabled(boolean v){ sp.edit().putBoolean("host2_daemon", v).apply(); return this; }
-    public int host2DaemonPort(){ return sp.getInt("host2_daemon_port", 18945); }
-    public Prefs host2DaemonPort(int v){ sp.edit().putInt("host2_daemon_port", v).apply(); return this; }
-    /** 空串 = 不校验；连本机 loopback 一般不用设，多用户/调试时可加。 */
-    public String host2DaemonToken(){ return sp.getString("host2_daemon_token", ""); }
-    public Prefs host2DaemonToken(String v){ sp.edit().putString("host2_daemon_token", v).apply(); return this; }
-    /**
-     * 常驻 daemon 启动时用的音色（--voice 是启动参数，运行中改不了）。
-     * 与 voice() 不一致时 Host2Daemon.ensureStarted 会停掉旧 daemon 再按新音色拉起。
-     * 空串表示当前 daemon 不是本 app 拉起的（或已被 stop），下次合成会重新接管。
-     */
-    public String host2DaemonVoice(){ return sp.getString("host2_daemon_voice", ""); }
-    public Prefs host2DaemonVoice(String v){ sp.edit().putString("host2_daemon_voice", v).apply(); return this; }
-    /**
-     * 常驻 daemon 启动时加载的规则代数（规则文件是引擎 init 时读的，运行中改不了）。
-     * 与 generation() 不一致时 EngineController 会停掉旧 daemon，下次合成按新规则冷启。
-     * 0 表示当前 daemon 的规则代数未知（外部拉起 / 尚未记录）。
-     */
-    public int host2DaemonGeneration()    { return sp.getInt("host2_daemon_generation", 0); }
-    public Prefs host2DaemonGeneration(int v){ sp.edit().putInt("host2_daemon_generation", v).apply(); return this; }
 
     public String voice()       { return sp.getString("voice", DEFAULT_VOICE); }
     public Prefs voice(String v){ sp.edit().putString("voice", v).apply(); return this; }

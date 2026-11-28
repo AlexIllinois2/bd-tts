@@ -83,7 +83,7 @@ public final class RuleManager {
 
     public static final String NO_RULES_SHA = "audiobook-no-rules";
     /** 听书专用：注释-only 的规则文件，引擎加载后等于没有任何发音规则。
-        引擎恒为空规则（发音全交给前端），host2 两处也需要它写 rig 侧资源，故 public。 */
+        引擎恒为空规则（发音全交给前端），故 public 供设置页/诊断展示。 */
     public static final String NO_RULES_TEXT =
             "# 听书模式：不使用任何规则文件，发音完全由 .tts 中的 [[字词|拼音]] 决定\n";
 
@@ -115,10 +115,9 @@ public final class RuleManager {
      * 规则合并与生效（2026-11-22 起语义变更）：
      *  - {@link #mergedFile}：三份规则的合并结果，**只作为注音前端的增量规则输入**
      *    （TextFrontend.setRules 下发给内嵌 Python，frontend_rules.py 在注音输出上覆写）；
-     *  - 引擎真正读的规则路径（进程内资源根 + rig/midu，后者由 Host2ShellBackend /
-     *    Host2Daemon 同步）：恒写「无规则」内容——发音已由前端全注音接管，规则在
-     *    SSML 文本上瞎匹配没有意义。
-     * 因此 rep.sha 恒为 NO_RULES_SHA：规则内容变化不再触发引擎 / daemon 重建，
+     *  - 引擎真正读的规则路径（进程内资源根）：恒写「无规则」内容——发音已由前端
+     *    全注音接管，规则在 SSML 文本上瞎匹配没有意义。
+     * 因此 rep.sha 恒为 NO_RULES_SHA：规则内容变化不再触发引擎重建，
      * 前端在每次合成前的 applyRules 里经指纹比对感知新规则。
      */
     public static synchronized Report apply(Context c, boolean noRules) throws Exception {
@@ -172,7 +171,7 @@ public final class RuleManager {
                         + "\n文件数=" + sourceCount + "\n外挂py=" + pyCount + "\n\n"
                         + String.join("\n", r.conflicts) + "\n");
 
-        // 引擎恒为空规则（rig 侧的引擎规则路径由 host2 后端同步写同样内容）。
+        // 引擎恒为空规则（发音由前端全注音接管）。
         File engine = new File(ResourceRoot.dir(c), ResourceRoot.RULE_REL);
         Io.ensureDir(engine.getParentFile());
         Io.writeIfChanged(engine, NO_RULES_TEXT);

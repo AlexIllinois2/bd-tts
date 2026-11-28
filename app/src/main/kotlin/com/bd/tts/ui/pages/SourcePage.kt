@@ -41,16 +41,12 @@ import com.bd.tts.ui.DropdownRow
 import com.bd.tts.ui.GroupCard
 import com.bd.tts.ui.SectionLabel
 import com.bd.tts.ui.SettingRow
-import com.bd.tts.ui.SwitchRow
 import com.bd.tts.util.Prefs
 
 @Composable
 fun SourcePage(refresh: Int, toast: (String) -> Unit) {
     val ctx = LocalContext.current
     val prefs = remember { Prefs.get(ctx) }
-    var rigPath by remember(refresh) { mutableStateOf(prefs.host2Rig()) }
-    var backend by remember(refresh) { mutableStateOf(prefs.backend()) }
-    var daemonOn by remember { mutableStateOf(prefs.host2DaemonEnabled()) }
     var voice by remember(refresh) { mutableStateOf(prefs.voice()) }
     var voices by remember(refresh) { mutableStateOf(listOf(voice)) }
     var diagOpen by remember { mutableStateOf(false) }
@@ -120,13 +116,13 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         }
 
         item {
-            SectionLabel("音色与后端")
+            SectionLabel("音色")
             GroupCard {
                 DropdownRow(Icons.Default.Settings, "当前音色",
-                    "语音包里的所有音色；切换后常驻引擎会在下次合成自动重启（首次稍慢）",
+                    "语音包里的所有音色；切换后下次合成按新音色重启引擎",
                     voices, voice, onSelect = {
                         voice = it; prefs.voice(it); Actions.invalidate(ctx)
-                        toast("音色=$it · 下次合成按新音色重启常驻引擎")
+                        toast("音色=$it · 下次合成按新音色重启引擎")
                     })
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     ActionButton("刷新音色列表", Icons.Default.Refresh, {
@@ -134,28 +130,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                             if (list.isNotEmpty()) { voices = list; toast("找到 ${list.size} 个音色") }
                             else toast("没枚举到音色：$err")
                         }
-                    }, Modifier.fillMaxWidth())
-                }
-                DropdownRow(Icons.Default.Settings, "运行后端",
-                    "auto = 优先 mtts 失败降级 host2；mtts = 内嵌引擎真 JNIEnv；inprocess 同 mtts（兼容别名）；host2 = 兼容兜底",
-                    listOf(Prefs.BACKEND_AUTO, Prefs.BACKEND_MTTS, Prefs.BACKEND_INPROCESS, Prefs.BACKEND_HOST2),
-                    backend, onSelect = {
-                        backend = it; prefs.backend(it); Actions.invalidate(ctx); toast("后端=$it")
-                    })
-                SwitchRow(
-                    icon = Icons.Default.Settings,
-                    title = "host2 常驻引擎",
-                    subtitle = "--serve / socket：模型只加载一次、PCM 逐块回传；host2_serve 已内置 APK、首启自动释放到 rig。端口 ${prefs.host2DaemonPort()}",
-                    checked = daemonOn,
-                    onCheckedChange = { on ->
-                        daemonOn = on; prefs.host2DaemonEnabled(on)
-                        if (!on) Actions.restartDaemon(ctx) { }
-                        toast(if (on) "已启用常驻后端（下次合成生效）" else "已关闭常驻后端")
-                    }
-                )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    ActionButton("重启常驻引擎", Icons.Default.Refresh, {
-                        Actions.restartDaemon(ctx) { toast(it) }
                     }, Modifier.fillMaxWidth())
                 }
             }

@@ -66,7 +66,7 @@ class AudiobookService : Service() {
         /** 行内进度最多 8fps 推给 Compose，避免每写 8KB 就触发一次重组。 */
         private const val FRACTION_UI_INTERVAL_MS = 120L
         /**
-         * 预合成队列容量：领先播放位置这么多个片段。host2 一句合成可能十几秒，
+         * 预合成队列容量：领先播放位置这么多个片段。长句合成可能要数秒，
          * 队列越深越能扛住长句，但 PCM 常驻内存（16-bit/24kHz，长片段单片可达数百 KB），
          * 8 片是体积与流畅度的折中。播得慢时 producer 停在队列满处，不会无限增长。
          */

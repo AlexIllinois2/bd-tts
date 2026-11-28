@@ -19,12 +19,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * 「本地 zip / apk 里的语音包」来源（不需要 Shizuku，SAF 文档或普通路径都行）。
+ * 「本地 zip 里的语音包」来源（SAF 文档或普通路径都行）。
  *
  * 首次使用把包里的 midu 资源根解到 files/midu_pkg/：
  *   speech_license.licbag + zh-cn/ 全部 + 各音色 ptl.idx + 当前音色 ptl.dat。
  * 换音色后缺的 ptl.dat 在 open() 时补解（多扫一遍 zip）。
- * 支持包内目录前缀（MultiTTS 离线包的 bytedance/midu/ 布局）；apk 的 lib/ 等条目自动跳过。
+ * 支持包内目录前缀（bytedance/midu/ 布局）；lib/ 等无关条目自动跳过。
  */
 public final class LocalZipSource implements VoiceSource {
     private static final String DIR = "midu_pkg";
@@ -94,8 +94,8 @@ public final class LocalZipSource implements VoiceSource {
         // pass 1：全包扫一遍，只为拿条目清单与 licbag 前缀（ZipInputStream 需读完数据才能前进）。
         scan(null);
         if (prefix == null)
-            throw new IllegalStateException("所选 zip/apk 里没有 speech_license.licbag："
-                    + "请选择 MultiTTS 离线语音包（bytedance/midu 布局）或解压好的资源根目录");
+            throw new IllegalStateException("所选 zip 里没有 speech_license.licbag："
+                    + "请选择离线语音包（bytedance/midu 布局）或解压好的资源根目录");
         // pass 2：抽取核心 + 各音色 ptl.idx + 当前音色 ptl.dat。
         java.util.Set<String> want = new java.util.HashSet<>();
         for (String rel : index.keySet()) {

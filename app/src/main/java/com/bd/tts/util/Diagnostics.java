@@ -4,8 +4,6 @@ import android.content.Context;
 import android.os.Build;
 
 import com.bd.tts.rules.RuleManager;
-import com.bd.tts.shizuku.ShizukuClient;
-import com.bd.tts.source.MultiTts;
 import com.bd.tts.source.ResourceRoot;
 
 import java.io.BufferedReader;
@@ -13,7 +11,7 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.util.Arrays;
 
-/** 设置页 / MuMu 调试用的环境自检：ABI、库闭包、资源、规则、Shizuku。 */
+/** 设置页 / MuMu 调试用的环境自检：ABI、库闭包、资源、规则、语音来源。 */
 public final class Diagnostics {
     private Diagnostics() {}
 
@@ -23,7 +21,7 @@ public final class Diagnostics {
             "libc++_shared.so"
     };
 
-    /** 厂商 so（用户目录供给，镜像在 files/midu_native）。 */
+    /** 厂商 so（已 patch，随 APK 内置在 nativeLibraryDir）。 */
     private static final String[] VENDOR_SO = {
             "libspeechengine.so", "libsscronet.so", "libttboringssl.so", "libttcrypto.so",
             "libicuuc.so", "libicui18n.so", "libspeexdsp.so"
@@ -60,9 +58,9 @@ public final class Diagnostics {
                     .append(f.isFile() ? "  " + f.length() + " B" : "  (缺)").append('\n');
         }
 
-        sb.append("\n== 厂商 so（用户目录供给，files/midu_native） ==\n");
+        sb.append("\n== 厂商 so（APK 内置，nativeLibraryDir） ==\n");
         for (String n : VENDOR_SO) {
-            File f = new File(new File(c.getFilesDir(), "midu_native"), n);
+            File f = new File(libDir, n);
             sb.append(f.isFile() ? "✓ " : "× ").append(n)
                     .append(f.isFile() ? "  " + f.length() + " B" : "  (缺)").append('\n');
         }
@@ -90,8 +88,6 @@ public final class Diagnostics {
         } catch (Exception e) {
             sb.append("assets 规则种子 : × 缺（先跑 scripts/prepare_vendor.py）\n");
         }
-        sb.append("\n== Shizuku ==\n").append(ShizukuClient.describe()).append('\n');
-        sb.append("MultiTTS : ").append(MultiTts.installed(c) ? "已安装" : "未安装").append('\n');
         sb.append("获取链路 : ").append(com.bd.tts.source.Provisioner.describeSource(c)).append('\n');
         return sb.toString();
     }

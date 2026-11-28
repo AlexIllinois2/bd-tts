@@ -8,7 +8,7 @@ import java.util.Map;
 
 /**
  * libspeechengine.so 的发音可调能力总表（来源：docs/PRONUNCIATION_KNOBS.md 的 REA 静态盘点
- * + host2 rig 实测）。UI、Legado HTTP 参数覆盖、预设序列化都以这张表为唯一真相源。
+ * + 真机实测）。UI、Legado HTTP 参数覆盖、预设序列化都以这张表为唯一真相源。
  *
  * 不在这里出现的键：
  *   - rig 钉死的初始化档位（见 fake_jni.c 的 RESERVED_KEYS）：改了会直接破坏授权 / PCM 回调；

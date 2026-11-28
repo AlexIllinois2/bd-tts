@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /**
  * 调用方内联拼音：把文本里的 {@code [[词|pin1 yin1]]} 转成引擎的 SSML phoneme 覆写。
  *
- * 引擎侧事实（2026-11-13 Redmi Note 8 Pro / host2 daemon 实测）：
+ * 引擎侧事实（2026-11-13 Redmi Note 8 Pro 真机实测）：
  *   - {@code tts_text_type=ssml} 可以每句通过 setOption 切换（不在 RESERVED_KEYS /
  *     SVO_RESERVED 名单里），普通句子切回 plain 无残留；
  *   - {@code <phoneme alphabet="py" ph="zha1 dai4">炸袋</phoneme>} 会逐字覆写拼音

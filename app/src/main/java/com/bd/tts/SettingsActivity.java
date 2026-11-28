@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
@@ -20,8 +19,6 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -30,7 +27,6 @@ import android.widget.Toast;
 import com.bd.tts.engine.EngineController;
 import com.bd.tts.rules.RuleManager;
 import com.bd.tts.rules.RuleUpdateService;
-import com.bd.tts.shizuku.ShizukuClient;
 import com.bd.tts.source.ResourceRoot;
 import com.bd.tts.util.Diagnostics;
 import com.bd.tts.util.Io;
@@ -40,9 +36,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-import rikka.shizuku.Shizuku;
-
-/** 引擎设置页：语音来源、音色、后端、韵律、三层规则、自检。 */
+/** 引擎设置页：语音包、音色、韵律、三层规则、自检。 */
 public class SettingsActivity extends Activity {
 
     private static final int REQ_TREE = 101, REQ_IMPORT = 102, REQ_EXPORT = 103;
@@ -50,20 +44,13 @@ public class SettingsActivity extends Activity {
     private TextView status;
     private TextView mergeReport;
     private TextView diag;
-    private RadioGroup sourceGroup;
-    private EditText customPath, multittsPath, rigPath, ruleUrl, intervalEdit;
+    private EditText customPath, ruleUrl, intervalEdit;
     private EditText speedEdit, pitchEdit, volumeEdit;
     private EditText userRules;
     private EditText qWord, qPron, qValue, qComment;
-    private Spinner voiceSpinner, backendSpinner, qType;
+    private Spinner voiceSpinner, qType;
     private CheckBox autoUpdate;
     private final Handler main = new Handler(Looper.getMainLooper());
-
-    private final Shizuku.OnRequestPermissionResultListener permListener =
-            (requestCode, grantResult) -> {
-                toast(grantResult == PackageManager.PERMISSION_GRANTED ? "Shizuku 已授权" : "Shizuku 被拒绝");
-                refreshStatus();
-            };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -83,30 +70,12 @@ public class SettingsActivity extends Activity {
                 button("冒烟并播放", v -> smokeAndPlay()),
                 button("系统 TTS 设置", v -> openSystemTtsSettings()));
 
-        section(root, "① 离线语音位置（用户可自选）");
-        sourceGroup = new RadioGroup(this);
-        sourceGroup.setOrientation(RadioGroup.VERTICAL);
-        RadioButton rbDir = radio("语音包文件夹（zip / apk / 解压目录）", Prefs.SOURCE_DIRECTORY);
-        RadioButton rbShizuku = radio("MultiTTS 字节语音包（Shizuku 直读）", Prefs.SOURCE_SHIZUKU);
-        sourceGroup.addView(rbDir); sourceGroup.addView(rbShizuku);
-        root.addView(sourceGroup);
-
-        customPath = edit(root, "自定义目录（普通路径或 content:// 树）", Prefs.get(this).customPath());
+        section(root, "① 离线语音包（用户可自选）");
+        customPath = edit(root, "语音包目录 / zip（普通路径或 content:// 树）", Prefs.get(this).customPath());
         row(root, button("选择目录 (SAF)", v -> pickTree()),
-                button("保存路径", v -> {
+                button("保存路径并试读", v -> {
                     Prefs.get(this).customPath(customPath.getText().toString().trim());
                     EngineController.get(this).invalidate();
-                    toast("已保存");
-                }));
-        multittsPath = edit(root, "MultiTTS midu 根目录", Prefs.get(this).multittsRoot());
-        row(root, button("检测 / 授权 Shizuku", v -> {
-                    ShizukuClient.requestPermission(this);
-                    refreshStatus();
-                }),
-                button("保存并试读", v -> {
-                    Prefs.get(this).multittsRoot(multittsPath.getText().toString().trim());
-                    Prefs.get(this).source(Prefs.SOURCE_SHIZUKU);
-                    syncSourceSelection();
                     asyncProbe();
                 }));
         row(root, button("刷新音色列表", v -> asyncVoices()),
@@ -122,24 +91,11 @@ public class SettingsActivity extends Activity {
             if (s != null) {
                 Prefs.get(this).voice(s.toString());
                 EngineController.get(this).invalidate();
-                toast("音色=" + s + "，下次合成自动重启常驻引擎");
+                toast("音色=" + s + "，下次合成生效");
             }
         }));
 
-        section(root, "② 引擎运行方式");
-        backendSpinner = spinner(root, "后端", new String[]{
-                Prefs.BACKEND_AUTO, Prefs.BACKEND_MTTS, Prefs.BACKEND_INPROCESS, Prefs.BACKEND_HOST2});
-        rigPath = edit(root, "host2 rig 路径（兼容后端）", Prefs.get(this).host2Rig());
-        root.addView(button("保存后端设置", v -> {
-            Object s = backendSpinner.getSelectedItem();
-            Prefs p = Prefs.get(this);
-            if (s != null) p.backend(s.toString());
-            p.host2Rig(rigPath.getText().toString().trim());
-            EngineController.get(this).invalidate();
-            toast("已保存");
-        }));
-
-        section(root, "③ 韵律（引擎整数档，缺省 speed=10 pitch=10 volume=100）");
+        section(root, "② 韵律（引擎整数档，缺省 speed=10 pitch=10 volume=100）");
         speedEdit = edit(root, "tts_speed (1..20)", String.valueOf(Prefs.get(this).speed()));
         pitchEdit = edit(root, "tts_pitch (1..20)", String.valueOf(Prefs.get(this).pitch()));
         volumeEdit = edit(root, "tts_volume (0..100)", String.valueOf(Prefs.get(this).volume()));
@@ -152,7 +108,7 @@ public class SettingsActivity extends Activity {
             } catch (NumberFormatException e) { toast("要填整数"); }
         }));
 
-        section(root, "④ 三份发音规则（用户 > 上游产物 > vendor）");
+        section(root, "③ 三份发音规则（用户 > 上游产物 > vendor）");
         mergeReport = label(root, "合并报告：待计算", 14, false);
         row(root, button("立即检查上游更新", v -> {
                     RuleUpdateService.checkNowAsync(this, m -> {
@@ -178,7 +134,7 @@ public class SettingsActivity extends Activity {
             toast("已保存并重新排程");
         }));
 
-        section(root, "④.1 快速生成一行（对齐上游工具页表单）");
+        section(root, "③.1 快速生成一行（对齐上游工具页表单）");
         qWord = edit(root, "字词（如 行 / 姐姐）", "");
         qPron = edit(root, "读音（如 hang2 / *3 *1 / none5）", "");
         qType = spinner(root, "规则类型", new String[]{"TEXT", "WORD_INSIDE", "PINYIN", "POS"});
@@ -192,7 +148,7 @@ public class SettingsActivity extends Activity {
                     } catch (Exception e) { toast("回滚失败：" + e.getMessage()); }
                 }));
 
-        section(root, "④.2 用户规则文件（直接编辑 / 导入导出）");
+        section(root, "③.2 用户规则文件（直接编辑 / 导入导出）");
         userRules = new EditText(this);
         userRules.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         userRules.setMinLines(8);
@@ -217,28 +173,14 @@ public class SettingsActivity extends Activity {
                 button("环境诊断", v -> showText("环境自检", Diagnostics.report(this))));
         diag = label(root, "", 12, false);
 
-        try {
-            Shizuku.addRequestPermissionResultListener(permListener);
-        } catch (Throwable ignored) {}
-        syncSourceSelection();
         loadUserRules();
         refreshStatus();
         applyRules();
     }
 
-    @Override protected void onDestroy() {
-        try { Shizuku.removeRequestPermissionResultListener(permListener); } catch (Throwable ignored) {}
-        super.onDestroy();
-    }
-
     // ------------------------------------------------------------ UI helpers
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private RadioButton radio(String text, String tag) {
-        RadioButton r = new RadioButton(this);
-        r.setText(text); r.setTag(tag);
-        return r;
-    }
     private TextView label(LinearLayout root, String text, float size, boolean bold) {
         TextView t = new TextView(this);
         t.setText(text); t.setTextSize(size);
@@ -301,27 +243,8 @@ public class SettingsActivity extends Activity {
 
     // ------------------------------------------------------------ 行为
 
-    private void syncSourceSelection() {
-        String s = Prefs.get(this).source();
-        for (int i = 0; i < sourceGroup.getChildCount(); i++) {
-            View v = sourceGroup.getChildAt(i);
-            if (v instanceof RadioButton && s.equals(v.getTag())) {
-                ((RadioButton) v).setChecked(true);
-                break;
-            }
-        }
-        String backend = Prefs.get(this).backend();
-        for (int i = 0; i < backendSpinner.getCount(); i++) {
-            if (backend.equals(backendSpinner.getItemAtPosition(i))) { backendSpinner.setSelection(i); break; }
-        }
-    }
-
     private void saveSource() {
-        int id = sourceGroup.getCheckedRadioButtonId();
-        View v = sourceGroup.findViewById(id);
-        if (v != null && v.getTag() != null) Prefs.get(this).source(v.getTag().toString());
-        Prefs.get(this).customPath(customPath.getText().toString().trim())
-                .multittsRoot(multittsPath.getText().toString().trim());
+        Prefs.get(this).customPath(customPath.getText().toString().trim());
     }
 
     private void loadUserRules() {
@@ -349,7 +272,6 @@ public class SettingsActivity extends Activity {
                 + "\n后端：" + EngineController.get(this).lastBackend()
                 + "\n来源：" + Prefs.get(this).source()
                 + "\n音色：" + Prefs.get(this).voice()
-                + "\nShizuku：" + ShizukuClient.describe()
                 + "\n规则代数：" + Prefs.get(this).generation()
                 + "\n上次检查：" + (Prefs.get(this).lastCheck() == 0 ? "从未" :
                      new java.util.Date(Prefs.get(this).lastCheck()).toString());
@@ -435,7 +357,7 @@ public class SettingsActivity extends Activity {
             try {
                 com.bd.tts.source.VoiceSource s = ResourceRoot.resolve(this, Prefs.get(this).voice());
                 String st = s.fingerprint("zh-cn/ptl.dat");
-                msg = st.startsWith("-1:") ? "读不到 zh-cn/ptl.dat（检查路径 / Shizuku 权限）"
+                msg = st.startsWith("-1:") ? "读不到 zh-cn/ptl.dat（检查语音包路径）"
                         : "读到 zh-cn/ptl.dat：" + st;
                 s.close();
             } catch (Exception e) { msg = "失败：" + e.getMessage(); }
@@ -473,7 +395,6 @@ public class SettingsActivity extends Activity {
                         Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 customPath.setText(uri.toString());
                 Prefs.get(this).customPath(uri.toString()).source(Prefs.SOURCE_DIRECTORY);
-                syncSourceSelection();
                 EngineController.get(this).invalidate();
                 toast("已选择目录树：" + uri);
             } else if (req == REQ_IMPORT) {

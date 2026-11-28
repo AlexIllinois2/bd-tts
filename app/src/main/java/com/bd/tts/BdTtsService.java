@@ -40,9 +40,8 @@ public class BdTtsService extends TextToSpeechService {
     private static final int SAMPLE_RATE = 24000;   // BV001 这一代；换 16k 代要同步改 C 层选项
 
     // 客户端 stop()（Legado 调速/切章都会先 stop）时置位；合成 sink 检查到后抛
-    // CancellationException 散栈关 socket，daemon 的断开探测（100ms 轮询）随即
-    // 放弃本句回 accept，下一句立刻开工。没有这个，host2 会把整段合成完才
-    // 让队列派发下一句，Legado 那边表现就是调速后「暂停」十几秒。
+    // CancellationException 尽早退出当前句，让队列立刻派发下一句。
+    // 没有这个，长句会一直合成完才轮到下一句，Legado 调速后表现为「暂停」十几秒。
     private final AtomicBoolean clientStopped = new AtomicBoolean(false);
 
     private BroadcastReceiver rulesReceiver;
@@ -54,9 +53,7 @@ public class BdTtsService extends TextToSpeechService {
         rulesReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
                 Log.i(TAG, "规则已更新：刷新注音前端增量规则（引擎恒为空规则，无需重建）");
-                // prewarm 里会跑 applyRules（把 merged 规则下发给前端）；代数没变时
-                // daemon 不重启，进程内引擎也不重建——规则已不再进引擎。
-                EngineController.get(c).prewarmHost2();
+                EngineController.get(c).refreshRules();
             }
         };
         IntentFilter f = new IntentFilter(RuleManager.ACTION_RULES_UPDATED);
@@ -184,7 +181,7 @@ public class BdTtsService extends TextToSpeechService {
         final int channels = widener.active() ? 2 : 1;
 
         // 流式：第一块 PCM 到达就 start() 并开始喂 audioAvailable，不用等整章合成完。
-        // host2 常驻后端逐帧回传；进程内 JNI / 一次性后端退化为「整句一块」。
+        // mtts 后端整句返回后一次性回调，听感与逐帧流式一致。
         final boolean[] started = {false};
         final int max = Math.max(4096, callback.getMaxBufferSize());
         PcmSink sink = (buf, len) -> {

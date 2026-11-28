@@ -38,11 +38,7 @@ public final class ResourceRoot {
         Prepare(File r, String[] v, String s) { root = r; voices = v; sourceId = s; }
     }
 
-    /**
-     * 按决策树解析出 VoiceSource（失败抛带可读原因的异常）：
-     *   MultiTTS + Shizuku → 从安装的 MultiTTS 自动提取 so + 语音包；
-     *   其余情况 → 本地来源：用户选的 so（apk/zip/.so）+ 语音包 zip 或文件夹。
-     */
+    /** 解析用户选择的本地 VoiceSource（失败抛带可读原因的异常）。 */
     public static VoiceSource resolve(Context c, String voice) throws Exception {
         Provisioner.Provision prov = Provisioner.ensure(c, voice);
         return prov.source;
@@ -63,9 +59,7 @@ public final class ResourceRoot {
         File license = new File(root, "speech_license.licbag");
         boolean licOk = copy(c, src, "speech_license.licbag", license, out.notes, false);
         if (!licOk) {
-            throw new IllegalStateException("缺少 speech_license.licbag：所选来源里没有。"
-                    + "MultiTTS 用户请确认已在 MultiTTS 里下载离线语音包；"
-                    + "手动模式请选择包含它的语音包 zip 或文件夹");
+            throw new IllegalStateException("缺少 speech_license.licbag：请选择包含它的语音包 zip 或文件夹");
         }
         copy(c, src, BASE + "/ptl.dat", new File(root, BASE + "/ptl.dat"), out.notes, true);
         copy(c, src, BASE + "/ptl.idx", new File(root, BASE + "/ptl.idx"), out.notes, true);

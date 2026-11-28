@@ -17,7 +17,7 @@ data class PlayerUiState(
     val fraction: Float = 0f,        // 全书行进度 0..1 = (行号 + 行内比例) / 总行数
     val lineText: String = "",       // 当前行的显示文本（去注音），供界面按句展示
     val playing: Boolean = false,
-    val preparing: Boolean = false,  // 正在合成当前句（host2 首次加载可能要几十秒）
+    val preparing: Boolean = false,  // 正在合成当前句
     val sleepRemainingMs: Long = 0L, // 定时剩余毫秒；0 = 未设定时
     val message: String = ""
 )

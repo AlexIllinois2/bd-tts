@@ -136,13 +136,10 @@ dependencies {
     // ---- ByteHook：进程内 PLT hook 实验（替代 LD_PRELOAD 抢占 Cronet 符号）。
     // cronet_shim4 的同名符号在 libsscronet.so 里是 vtable 别名（仅 12B），inline hook
     // 会破坏别家 API；PLT hook 改引擎的 GOT 表项，是 LD_PRELOAD 的精确等价物。
-    // 失败自动回退原 shim / host2，见 cronet_hook.c 的安装逻辑。
+    // 失败自动回退原 shim。
     // native 部分本地 vendored：jniLibs/arm64-v8a/lib{bytehook,shadowhook}.so +
     // jni/bytehook/bytehook.h + CMakeLists 的 IMPORTED target，不走 Gradle AAR
     // （AAR metadata 要求 compileSdk 37，本机 compileSdk 36）。
-    // ---- Shizuku / Sui：以 shell(2000) 或 root(0) 身份读 MultiTTS 的 Android/data 语音包。
-    implementation "dev.rikka.shizuku:api:13.1.5"
-    implementation "dev.rikka.shizuku:provider:13.1.5"
     // SAF 目录（用户自选离线语音位置）。
     implementation "androidx.documentfile:documentfile:1.0.1"
 

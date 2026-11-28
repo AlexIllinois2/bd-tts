@@ -83,7 +83,7 @@ public final class SoundProfile {
     private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
 
     /** 生成要下发的扩展选项（不含基础三项；值非空即下发，调用方给的参数优先）。
-     *  bd_ 前缀的本地后处理键不下发引擎（引擎不认识，host2 O 快照也会被污染）。 */
+     *  bd_ 前缀的本地后处理键不下发引擎（引擎不认识）。 */
     public List<EngineOption> toOptions() {
         List<EngineOption> out = new ArrayList<>();
         for (Knob k : Knobs.all()) {

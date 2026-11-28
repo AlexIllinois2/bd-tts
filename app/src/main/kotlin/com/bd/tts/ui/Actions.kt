@@ -1,6 +1,5 @@
 package com.bd.tts.ui
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -15,12 +14,10 @@ import android.os.SystemClock
 import android.util.Log
 import com.bd.tts.SettingsActivity
 import com.bd.tts.engine.EngineController
-import com.bd.tts.engine.Host2Daemon
 import com.bd.tts.rules.PronunciationEditor
 import com.bd.tts.rules.RuleFiles
 import com.bd.tts.rules.RuleManager
 import com.bd.tts.rules.RuleUpdateService
-import com.bd.tts.shizuku.ShizukuClient
 import com.bd.tts.sound.Knobs
 import com.bd.tts.sound.SoundProfiles
 import com.bd.tts.sound.StereoWiden
@@ -82,7 +79,7 @@ object Actions {
         ui { done(result) }
     }
 
-    /** 中断当前试听。合成阶段点只会跳过随后的播放：host2 是独立进程，没法中途掐掉。 */
+    /** 中断当前试听。合成阶段点只会跳过随后的播放，已开始的合成不中途掐掉。 */
     fun stopPlay() {
         cancelSeq.set(playSeq.get())
         // 不在这里 pause/flush AudioTrack：WRITE_BLOCKING 的 write 可能被暂停永久卡住。
@@ -138,9 +135,6 @@ object Actions {
         if (r.changed) {
             RuleManager.generationAfterChange(c, true)
             EngineController.get(c).invalidate()
-            // host2 常驻引擎按代数重启重载规则：空闲时后台预热（下次朗读零等待）；
-            // 朗读中 prewarm 会等 host2Lock，重启自然落在句界，当前句完整播完。
-            EngineController.get(c).prewarmHost2()
         }
         r.summary()
     } catch (e: Exception) { "合并失败：${e.message}" }
@@ -242,7 +236,6 @@ object Actions {
     fun checkUpdate(c: Context, done: (String) -> Unit) {
         RuleUpdateService.checkNowAsync(c) { msg ->
             EngineController.get(c).invalidate()
-            EngineController.get(c).prewarmHost2()   // 上游真变了才有效果；没变时是空操作
             done(msg)
         }
     }
@@ -276,11 +269,8 @@ object Actions {
             "引擎" to ec.status(),
             "后端" to ec.lastBackend().ifEmpty { "尚未合成" },
             "JNI 守护" to ec.inprocessGuard(),
-            "host2 常驻" to if (!p.host2DaemonEnabled()) "已关闭"
-                else "启用 · 127.0.0.1:${p.host2DaemonPort()}",
             "语音源" to Provisioner.describeSource(c),
             "音色" to p.voice(),
-            "Shizuku" to ShizukuClient.describe(),
             "当前预设" to SoundProfiles.active(c).name,
             "规则代数" to p.generation().toString(),
             "上次检查" to if (last == 0L) "从未" else Date(last).toString()
@@ -302,26 +292,15 @@ object Actions {
             val s = ResourceRoot.resolve(c, Prefs.get(c).voice())
             val st = s.fingerprint("zh-cn/ptl.dat")
             s.close()
-            if (st.startsWith("-1:")) "读不到 zh-cn/ptl.dat（检查路径 / Shizuku 权限）"
+            if (st.startsWith("-1:")) "读不到 zh-cn/ptl.dat（检查语音包路径）"
             else "读到 zh-cn/ptl.dat：$st"
         } catch (e: Exception) { "失败：${e.message}" }
         ui { done(msg) }
     }
 
-    fun requestShizuku(a: Activity) = ShizukuClient.requestPermission(a)
-
     fun invalidate(c: Context) = EngineController.get(c).invalidate()
 
-    /** 改了声音预设 / 换了 host2_serve 二进制后，让常驻引擎下次重新拉起、重读选项。 */
-    fun restartDaemon(c: Context, done: (String) -> Unit) = bg {
-        val msg = try {
-            Host2Daemon.stop(c)
-            "已停止常驻引擎，下次合成重新加载（首次仍需几十秒）"
-        } catch (t: Throwable) { "重启失败：${t.message}" }
-        ui { done(msg) }
-    }
-
-    /** 诊断用：解除「上次 native 崩溃」的禁用状态，重新允许 AUTO 尝试进程内 JNI。 */
+    /** 诊断用：解除「上次 native 崩溃」的禁用状态。 */
     fun resetInprocessGuard(c: Context) = EngineController.get(c).resetInprocessGuard()
 
     /**

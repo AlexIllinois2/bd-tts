@@ -26,13 +26,9 @@ import java.io.OutputStream;
  * adb shell am broadcast -a com.bd.min.STREAM -n com.bd.tts/com.bd.min.StreamSynthReceiver \
  *   --es text "今天天气不错。" --es backend mtts
  *
- * # 2) AUTO + 模拟上次进程内崩溃（guarded）→ 应跳过 inprocess 直接走 mtts
+ * # 2) AUTO（与显式 mtts 等价，统一走内嵌引擎）
  * adb shell am broadcast -a com.bd.min.STREAM -n com.bd.tts/com.bd.min.StreamSynthReceiver \
- *   --es text "今天天气不错。" --es backend auto --ez crash true
- *
- * # 3) AUTO + guarded + 破坏音色让 mtts 失败 → 应降级 host2
- * adb shell am broadcast -a com.bd.min.STREAM -n com.bd.tts/com.bd.min.StreamSynthReceiver \
- *   --es text "今天天气不错。" --es backend auto --ez crash true --es voice __nonexistent__
+ *   --es text "今天天气不错。" --es backend auto
  *
  * # 不带参数则使用当前设置原样合成。
  * </pre>

@@ -3,7 +3,7 @@ package com.bd.tts.sound;
 /**
  * 本地音频后处理：单声道 s16le PCM → 展宽立体声（逐块流式，块间状态连续）。
  *
- * 引擎（进程内 JNI / host2 daemon）只会输出单声道 PCM，朗读听感「干巴」很大程度
+ * 引擎只会输出单声道 PCM，朗读听感「干巴」很大程度
  * 就是因为声音完全集中在一点上。这里用 Haas / 反相侧链的方式在 app 本地造出
  * 「假立体声」宽度：
  *
@@ -57,7 +57,7 @@ public final class StereoWiden {
     /**
      * 输入一块单声道 s16le PCM（长度可以任意、跨块边界不按帧对齐），
      * 返回交错立体声 s16le PCM（长度恰为输入帧数的 4 字节/帧）。
-     * 奇数字节长度的尾字节会自动留到下一块拼——host2 流式分帧偶尔不对齐也不出错。
+     * 奇数字节长度的尾字节会自动留到下一块拼——分帧偶尔不对齐也不出错。
      */
     public byte[] widen(byte[] buf, int len) {
         int carry = tailValid ? 1 : 0;

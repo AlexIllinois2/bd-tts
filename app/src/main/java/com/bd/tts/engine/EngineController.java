@@ -30,15 +30,12 @@ public final class EngineController {
     private volatile long lastSynthMs = 0;
     private volatile String lastOptions = "";
     private volatile boolean nativeUsable = true;
-    // 规则内容签名：规则是引擎 init 时读的，签名变了必须重建引擎 / 重启 daemon。
-    // 进程内与 host2 分开记，避免后端切换时误判为「已加载」。
+    // 规则内容签名：规则是引擎 init 时读的，签名变了必须重建引擎。
     private volatile String appliedRuleShaNative = "";
-    private volatile String appliedRuleShaHost2 = "";
     /** 听书合成期间为 true：规则内容切到「无规则」，发音只靠 .tts 内联注音。 */
     private volatile boolean bookMode = false;
-    // host2 是独立进程，但仍串行执行：它和所有调用方共用同一个 rig 目录。
-    // 用独立锁而不是 this，是为了让 invalidate() / status() 不被几十秒的合成堵住。
-    private final Object host2Lock = new Object();
+    // 合成串行锁：用独立锁而不是 this，是为了让 invalidate() / status() 不被长合成堵住。
+    private final Object synthLock = new Object();
 
     private EngineController(Context c) {
         app = c.getApplicationContext();
@@ -52,7 +49,7 @@ public final class EngineController {
             p.inprocessInflight(false);
             p.inprocessCrashed(true);
             nativeUsable = false;
-            status = "进程内 JNI 上次触发 SIGSEGV，已自动禁用；AUTO 改用 host2 兼容后端";
+            status = "进程内 JNI 上次触发 SIGSEGV，已自动禁用";
         }
     }
 
@@ -98,12 +95,15 @@ public final class EngineController {
         }
     }
 
+    /** 规则文件更新广播入口：只刷新注音前端的增量读音，不动引擎实例。 */
+    public void refreshRules() { applyRulesQuiet(); }
+
     /**
      * 进入听书模式：整段朗读期间保持「无规则」，发音完全由 .tts 里的
      * [[字词|拼音]] 决定。规则内容签名变化时只重建一次引擎，之后连续合成不再重启。
      */
     public void enterBookMode() throws Exception {
-        synchronized (host2Lock) {
+        synchronized (synthLock) {
             if (bookMode) return;
             bookMode = true;
             refreshRulesForMode();
@@ -112,7 +112,7 @@ public final class EngineController {
 
     /** 退出听书模式，恢复用户三份规则的合并结果（同样只重建一次引擎）。 */
     public void exitBookMode() throws Exception {
-        synchronized (host2Lock) {
+        synchronized (synthLock) {
             if (!bookMode) return;
             bookMode = false;
             refreshRulesForMode();
@@ -121,17 +121,13 @@ public final class EngineController {
 
     public boolean inBookMode() { return bookMode; }
 
-    /** 规则内容变了：进程内引擎销毁重建、常驻 daemon 停掉冷启，二者都只认 init 时读的规则。 */
+    /** 规则内容变了：进程内引擎销毁重建，它只认 init 时读的规则。 */
     private void refreshRulesForMode() throws Exception {
         RuleManager.Report rep = applyRules();
         if (!rep.sha.equals(appliedRuleShaNative)) {
             destroyNative();
             appliedGeneration = -1;
             appliedRuleShaNative = rep.sha;
-        }
-        if (!rep.sha.equals(appliedRuleShaHost2)) {
-            Host2Daemon.stop(app);
-            appliedRuleShaHost2 = rep.sha;
         }
     }
 
@@ -140,42 +136,6 @@ public final class EngineController {
                                     int ratePercent, int pitchPercent) throws Exception {
         if (!bookMode) enterBookMode();
         return synthesize(text, profile, ratePercent, pitchPercent);
-    }
-
-    /**
-     * 规则应用后的预热（异步，不阻塞 UI）：空闲时立即用新规则重启常驻引擎，
-     * 把 ~25s 的模型加载藏进两次朗读之间，下一次朗读零等待。
-     * 正在合成（host2Lock 被占）时本线程会等锁，重启自然推迟到句界之后，
-     * 朗读位置不丢、自动恢复。失败只记日志——下一次合成的 ensureRulesReloaded 会兜底。
-     * 一次性处理，重复调用无害（代数一致或 daemon 没在跑时都是空操作）。
-     */
-    public void prewarmHost2() {
-        Thread t = new Thread(() -> {
-            try {
-                synchronized (host2Lock) {
-                    Prefs p = Prefs.get(app);
-                    applyRules();   // 按当前场景落盘规则内容（听书期间不会被 prewarm 抢到锁）
-                    int gen = p.generation();
-                    if (gen <= 0 || p.host2DaemonGeneration() == gen) return;
-                    // mtts / inprocess（兼容别名）都走进程内真 JNIEnv，不碰 host2 常驻引擎
-                    if (Prefs.BACKEND_MTTS.equals(p.backend())
-                            || Prefs.BACKEND_INPROCESS.equals(p.backend())) return;
-                    boolean wasRunning = Host2Daemon.reachable(app);
-                    if (!wasRunning && !Prefs.BACKEND_HOST2.equals(p.backend())) {
-                        // daemon 本来就没在跑：AUTO 用户下次合成会按需冷启（自然带新规则），
-                        // 不主动拉起白占内存。显式 host2 用户才值得预热。
-                        return;
-                    }
-                    Host2Daemon.ensureRulesReloaded(app, gen);   // 在跑则停掉
-                    Host2Daemon.ensureStarted(app, p.voice());   // 冷启 + 等端口就绪（bind 在模型加载前）
-                    status = "规则已重载（代数 " + gen + "）· " + p.voice();
-                }
-            } catch (Throwable err) {
-                Log.w(TAG, "规则预热失败（下次合成兜底重试）：" + err.getMessage());
-            }
-        }, "bd-tts-prewarm");
-        t.setDaemon(true);
-        t.start();
     }
 
     private void destroyNative() {
@@ -250,26 +210,9 @@ public final class EngineController {
     }
 
     /**
-     * host2 后端除了 speed 没有别的专用参数通道，基础 pitch / volume 会被丢掉
-     * （C 侧 synth_one 把 tts_volume 写死 100、tts_pitch 只留启动时的 10）。
-     * 把这两项补进选项列表，常驻 daemon v2 的 O 快照会逐条 setOption 覆盖它们；
-     * 进程内 JNI 走自己的专用参数，不要加，避免同一键重复 setOption。
-     * 一次性 exec 后端没有对应 env，会静默忽略（见 Host2ShellBackend.synthOnce）。
-     */
-    private static List<EngineOption> withBaseOptions(List<EngineOption> options,
-                                                      int pitch, int volume) {
-        List<EngineOption> out = new ArrayList<>(
-                options == null ? Collections.<EngineOption>emptyList() : options);
-        out.add(new EngineOption("tts_pitch", String.valueOf(pitch), EngineOption.INT));
-        out.add(new EngineOption("tts_volume", String.valueOf(volume), EngineOption.INT));
-        return out;
-    }
-
-    /**
      * 内联拼音 / 整段 SSML 需要本句把 tts_text_type 切到指定值。引擎没有
      * clearOption，setOption 同键是覆盖语义：键已存在就替换值，而不是再追加
-     * 一条（重复键会让 host2 的 O 快照与进程内 setOption 各自依赖「最后一条生效」，
-     * 显式替换掉更可读）。tts_text_type 不在 RESERVED_KEYS / SVO_RESERVED 名单里，
+     * 一条。tts_text_type 不在 RESERVED_KEYS / SVO_RESERVED 名单里，
      * 每句切换已实测可行（2026-11-13 真机）。
      */
     private static List<EngineOption> withTextType(List<EngineOption> options, String value) {
@@ -285,14 +228,14 @@ public final class EngineController {
         return out;
     }
 
-    // 注意：这里刻意不是 synchronized。host2 一次合成可能几十秒，而 RulesPage 在
+    // 注意：这里刻意不是 synchronized。一次合成可能几十秒，而 RulesPage 在
     // 主线程调 applyRules → invalidate()（synchronized(this)）；方法级锁会让主页
-    // 在这几十秒里直接 ANR。只把「操作 native handle」的几步锁住即可。
+    // 在这几十秒里直接 ANR。只用独立锁串行化合成本身。
     private byte[] synthesizeInternal(String text, int speed, int pitch, int volume,
                                       List<EngineOption> options) throws Exception {
         // 所有合成串行化：规则模式（普通 / 听书无规则）是进程级状态，
         // 不能让两条路径交错写入引擎规则路径并各建各的引擎。
-        synchronized (host2Lock) {
+        synchronized (synthLock) {
             return doSynthesize(text, speed, pitch, volume, options);
         }
     }
@@ -314,83 +257,39 @@ public final class EngineController {
             text = py.text;
             options = withTextType(options, "ssml");
         }
-        // 纯标点 / 空白片段会让离线引擎 frontend 报错且不给结束标记，
-        // 常驻 daemon 会一直空等并堵住后续所有请求（Legado 连续朗读实测）。
+        // 纯标点 / 空白片段直接给静音，避免引擎 frontend 报错。
         if (!Speakable.hasReadable(text)) return Speakable.shortSilence();
         Prefs p = Prefs.get(app);
-        String mode = p.backend();
-        Exception first = null;
         long t0 = System.currentTimeMillis();
         lastOptions = options == null || options.isEmpty() ? "（无扩展选项）" : options.toString();
 
-        // 进程内朗读统一走嫁接的 mtts 真 JNIEnv（内嵌 dex + patch so，免 Shizuku）。
-        // 旧的 fake_jni.c 假 JNIEnv 已证伪必 SIGSEGV，不再作为任何模式的首选；
-        // inprocess 保留为兼容别名，语义等同 mtts，避免旧设置继续撞假 JNI。
-        // AUTO / MTTS / INPROCESS 都先走 mtts，失败（仅 AUTO）再降级 host2。
-        boolean explicitMtts = mode.equals(Prefs.BACKEND_MTTS)
-                || mode.equals(Prefs.BACKEND_INPROCESS);
-        boolean tryMtts = explicitMtts || mode.equals(Prefs.BACKEND_AUTO);
-        if (tryMtts) {
-            try {
-                ResourceRoot.Prepare prep = ResourceRoot.prepare(app, p.voice());
-                voices = prep.voices;
-                // 有 SSML 注音就送 SSML+ssml；否则退回原文+plain（引擎自带 g2p）
-                String mttsText = py.ssml ? text : plainAnnotated;
-                String mttsType = py.ssml ? "ssml" : "plain";
-                android.util.Log.i(TAG, "mtts 送引擎 type=" + mttsType
-                        + " text=" + (mttsText.length() > 80 ? mttsText.substring(0, 80) + "…" : mttsText));
-                byte[] pcm = MttsRuntime.get(app).synth(mttsText, prep.root.getAbsolutePath(), 90000, mttsType);
-                if (pcm == null || pcm.length == 0)
-                    throw new IllegalStateException("mtts 合成无 PCM：" + MttsRuntime.get(app).lastError());
-                lastBackend = "mtts";
-                lastSynthMs = System.currentTimeMillis() - t0;
-                status = "mtts 真 JNIEnv（内嵌 dex + patch so，免 Shizuku）· " + prep.sourceId;
-                return pcm;
-            } catch (Exception e) {
-                if (first == null) first = e;
-                if (explicitMtts) {
-                    status = "mtts 失败：" + e.getMessage();
-                    throw e;
-                }
-                status = "mtts 失败，降级 host2：" + e.getMessage();
-            }
+        // 唯一的合成链路：内嵌 dex + patch so + ART 真 JNIEnv。
+        // 旧的 fake_jni.c 假 JNIEnv 已证伪必 SIGSEGV；历史后端设置值也统一走这里，
+        // 整个 app 不依赖外部应用或提权服务。
+        try {
+            ResourceRoot.Prepare prep = ResourceRoot.prepare(app, p.voice());
+            voices = prep.voices;
+            // 有 SSML 注音就送 SSML+ssml；否则退回原文+plain（引擎自带 g2p）
+            String mttsText = py.ssml ? text : plainAnnotated;
+            String mttsType = py.ssml ? "ssml" : "plain";
+            android.util.Log.i(TAG, "mtts 送引擎 type=" + mttsType
+                    + " text=" + (mttsText.length() > 80 ? mttsText.substring(0, 80) + "…" : mttsText));
+            byte[] pcm = MttsRuntime.get(app).synth(mttsText, prep.root.getAbsolutePath(), 90000, mttsType);
+            if (pcm == null || pcm.length == 0)
+                throw new IllegalStateException("mtts 合成无 PCM：" + MttsRuntime.get(app).lastError());
+            lastBackend = "mtts";
+            lastSynthMs = System.currentTimeMillis() - t0;
+            status = "mtts 真 JNIEnv（内嵌 dex + patch so）· " + prep.sourceId;
+            return pcm;
+        } catch (Exception e) {
+            status = "mtts 失败：" + e.getMessage();
+            throw e;
         }
-
-        if (mode.equals(Prefs.BACKEND_AUTO) || mode.equals(Prefs.BACKEND_HOST2)) {
-            try {
-                synchronized (host2Lock) {
-                    RuleManager.Report rep = applyRules();
-                    // 规则内容变了（含切进 / 切出听书无规则）：常驻引擎 init 时读规则，
-                    // 必须停掉让它按新内容冷启；ensureStarted 会用刚落盘的 merged 文件。
-                    if (!rep.sha.equals(appliedRuleShaHost2)) {
-                        Host2Daemon.stop(app);
-                        appliedRuleShaHost2 = rep.sha;
-                    }
-                    // 规则代数变了就停掉旧 daemon（规则 init 时读，无法热重载）；
-                    // 锁内调用保证不会打断进行中的流式合成，重启落在句界。
-                    Host2Daemon.ensureRulesReloaded(app, p.generation());
-                    List<EngineOption> host2Opts = withBaseOptions(options, pitch, volume);
-                    lastOptions = host2Opts.toString();
-                    byte[] pcm = Host2ShellBackend.synth(app, text, p.voice(), speed, host2Opts);
-                    lastBackend = "host2_shell";
-                    lastSynthMs = System.currentTimeMillis() - t0;
-                    status = "host2 兼容后端就绪 · " + p.voice();
-                    voices = p.voice().isEmpty() ? voices : new String[]{p.voice()};
-                    return pcm;
-                }
-            } catch (Exception e) {
-                status = "host2 失败：" + e.getMessage();
-                if (first != null) e.addSuppressed(first);
-                throw e;
-            }
-        }
-        if (first != null) throw first;
-        throw new IllegalStateException("未知后端：" + mode);
     }
 
     /**
-     * 流式合成入口：host2 后端每来一帧 PCM 就回调一次，系统 TTS / Legado 可以
-     * 边收边播，不必等整章合成完。进程内 JNI 后端暂不支持流式，退化为整段回调。
+     * 流式合成入口：mtts 不支持逐帧回调，整段合成后一次性交给 sink，
+     * 对系统 TTS / Legado 的表现与真正的流式一致。
      */
     public void synthesizeStream(String text, SoundProfile profile,
                                  int ratePercent, int pitchPercent,
@@ -408,44 +307,14 @@ public final class EngineController {
         // 全注音文本在适配层走无汉字快速直通。）
         String annotated = TextFrontend.annotate(app, text);
         if (annotated != null) text = annotated;
-        // host2 流式路径不经过 synthesizeInternal，内联拼音在这里先转换一次；
-        // 兜底再进 synthesizeInternal 时 <speak> 前缀直通，选项键替换不重复。
+        // 内联拼音在这里先转换一次；进 synthesizeInternal 时 <speak> 前缀直通，
+        // 选项键替换不重复。
         PinyinInline.Result py = PinyinInline.convert(text);
         if (py.ssml) {
             text = py.text;
             opts = withTextType(opts, "ssml");
         }
-        Prefs prefs = Prefs.get(app);
-        String mode = prefs.backend();
         lastOptions = opts == null || opts.isEmpty() ? "（无扩展选项）" : opts.toString();
-        // 只有显式 BACKEND_HOST2 才强制走这里；AUTO / mtts / inprocess 交给
-        // synthesizeInternal 统一裁决：先走 mtts 真 JNIEnv（免 Shizuku），失败才降级
-        // host2，这样系统 TTS / Legado 的流式路径也能用上嫁接后端。
-        // mtts 不支持逐帧流式，会整段返回后由下方一次性 sink.onPcm 回调。
-        boolean host2Path = mode.equals(Prefs.BACKEND_HOST2);
-        if (host2Path) {
-            long t0 = System.currentTimeMillis();
-            synchronized (host2Lock) {
-                RuleManager.Report rep = applyRules();
-                if (!rep.sha.equals(appliedRuleShaHost2)) {
-                    Host2Daemon.stop(app);
-                    appliedRuleShaHost2 = rep.sha;
-                }
-                // 规则代数变了就停掉旧 daemon（规则 init 时读，无法热重载）；
-                // 锁内调用保证不会打断进行中的流式合成，重启落在句界。
-                Host2Daemon.ensureRulesReloaded(app, prefs.generation());
-                List<EngineOption> host2Opts = withBaseOptions(opts,
-                        p.pitchFor(pitchPercent), p.volume());
-                lastOptions = host2Opts.toString();
-                Host2ShellBackend.stream(app, text, prefs.voice(), speed, host2Opts, sink);
-                // 直接读后端刚记录的实际通路，不再为一句状态展示多开一次 TCP 连接探测
-                // （reachable() 在 daemon 忙时要等 300ms 超时，句间累积很明显）。
-                lastBackend = Host2ShellBackend.lastUsedDaemon() ? "host2_daemon" : "host2_shell";
-                lastSynthMs = System.currentTimeMillis() - t0;
-                status = "host2 流式就绪 · " + prefs.voice();
-                return;
-            }
-        }
         byte[] pcm = synthesizeInternal(text, speed, p.pitchFor(pitchPercent), p.volume(), opts);
         sink.onPcm(pcm, pcm.length);
     }
