@@ -1,0 +1,15 @@
+# 发声最小链种子（Java FQN）
+# TTS 服务入口与合成调度
+org.nobody.multitts.service.TTSService
+R6.i
+R6.p
+R6.q
+R6.m
+R6.n
+# 引擎 JNI 桥
+com.bytedance.speech.speechengine.SpeechEngineLoader
+n4.a
+com.bytedance.speech.speechengine.bridge.SpeechEngineBridge
+# 音频处理 JNI
+org.nobody.multitts.tts.jni.SpeexBridge
+org.nobody.multitts.AppContext
