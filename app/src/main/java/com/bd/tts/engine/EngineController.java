@@ -163,9 +163,6 @@ public final class EngineController {
         // 厂商 so 来自用户目录，/sdcard 与 /data/local/tmp 都不能 dlopen。
         String libDir = Provisioner.libDir(app);
         try {
-            // Cronet PLT hook 实验：默认开，替代 LD_PRELOAD 在进程内抢占初始化符号。
-            // 必须在 init (dlopen 引擎) 之前设置。关闭则退回旧 shim 路径做 A/B 对比。
-            NativeEngine.setCronetHook(p.inprocessHook());
             handle = NativeEngine.init(libDir, prep.root.getAbsolutePath(),
                     p.voice(), ResourceRoot.BASE, 24000);
         } catch (Throwable t) {

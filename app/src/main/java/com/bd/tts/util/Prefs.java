@@ -45,11 +45,6 @@ public final class Prefs {
     public boolean inprocessCrashed(){ return sp.getBoolean("inproc_crashed", false); }
     public Prefs inprocessCrashed(boolean v){ sp.edit().putBoolean("inproc_crashed", v).commit(); return this; }
 
-    // ---- Cronet PLT hook 实验（默认开）：关掉后退回旧 shim 路径，用于 A/B 对比。
-    // 用 commit() 保证进程被 native 信号杀掉前已写盘。
-    public boolean inprocessHook(){ return sp.getBoolean("inproc_hook", true); }
-    public Prefs inprocessHook(boolean v){ sp.edit().putBoolean("inproc_hook", v).commit(); return this; }
-
     public int speed()          { return sp.getInt("speed", 10); }
     public Prefs speed(int v)   { sp.edit().putInt("speed", v).apply(); return this; }
     public int pitch()          { return sp.getInt("pitch", 10); }
