@@ -72,6 +72,12 @@ public final class MttsRuntime {
     private volatile List<byte[]> currentChunks;
     private volatile PcmSink currentSink;
     private volatile int[] currentState;
+    // 取消信号：cancelCurrent() 由任意线程置位，waitDone 提前返回，handler 停止转发。
+    // sink 异常也转成这个信号——sink 在引擎 native 回调线程里被调用，异常若穿过
+    // JNI 边界回 native（native 不检查 pending exception）行为未定义，可能直接崩；
+    // 必须由 stream()/synth() 的调用线程统一抛出。
+    private volatile boolean currentCancelled = false;
+    private volatile Throwable currentSinkError = null;
 
     private MttsRuntime(Context c) { this.app = c.getApplicationContext(); }
 
@@ -86,6 +92,10 @@ public final class MttsRuntime {
 
     public String lastError() { return lastError; }
     public boolean isReady() { return ready; }
+
+    /** 取消当前合成（收集 / 流式皆可）：waitDone 提前返回，剩余块不再转发，
+     *  已转发的前缀块由调用方决定去留。无活跃合成时无害（下次调用会复位）。 */
+    public void cancelCurrent() { currentCancelled = true; }
 
     /** 幂等初始化：释放 dex → DexClassLoader → 反射拿方法 → 环境准备。 */
     public synchronized boolean init() {
@@ -175,6 +185,8 @@ public final class MttsRuntime {
         final int[] state = new int[3]; // 0=end, 1=error, 2=已收 PCM 块数
         currentChunks = chunks;
         currentSink = null;
+        currentCancelled = false;   // 复位上一次取消的残留，别误伤本次合成
+        currentSinkError = null;
         currentState = state;
         Object cb = newCb();
 
@@ -227,6 +239,8 @@ public final class MttsRuntime {
         final int[] state = new int[3];
         currentChunks = null;
         currentSink = sink;
+        currentCancelled = false;   // 复位上一次取消的残留，别误伤本次合成
+        currentSinkError = null;
         currentState = state;
         Object cb = newCb();
 
@@ -244,6 +258,15 @@ public final class MttsRuntime {
             waitDone(state, timeoutMs);
             Log.i(TAG, "stream: end=" + state[0] + " err=" + state[1] + " chunks=" + state[2]
                     + " reused=" + !rebuilt);
+            if (currentCancelled) {
+                // 被取消（cancelCurrent 或 sink 抛异常）：handle 可能还在生成，弃用。
+                // sink 的异常在调用线程还原抛出，保持原有 catch 语义。
+                destroyCached();
+                Throwable t = currentSinkError;
+                if (t instanceof RuntimeException) throw (RuntimeException) t;
+                if (t instanceof Exception) throw (Exception) t;
+                throw new java.util.concurrent.CancellationException("合成已取消");
+            }
             if (state[1] == 1) throw new IllegalStateException("引擎报错（已转发 " + state[2] + " 块）");
             if (state[0] == 0) {
                 destroyCached();   // 超时的 handle 不可信
@@ -259,10 +282,11 @@ public final class MttsRuntime {
         }
     }
 
-    /** 等引擎结束：end / err 置位或超时。被打断时抛 InterruptedException。 */
+    /** 等引擎结束：end / err / 取消 置位或超时。被打断时抛 InterruptedException。 */
     private void waitDone(final int[] state, int timeoutMs) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
-        while (state[0] == 0 && state[1] == 0 && System.currentTimeMillis() < deadline) {
+        while (state[0] == 0 && state[1] == 0 && !currentCancelled
+                && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
         }
     }
@@ -280,7 +304,18 @@ public final class MttsRuntime {
                         if (st == null) return null;
                         if (msgType == 1400 && data != null && data.length > 0) {
                             st[2]++;
-                            if (streamSink != null) streamSink.onPcm(data, data.length);
+                            if (streamSink != null) {
+                                if (currentCancelled) return null;   // 已取消：剩余块丢弃
+                                // sink 在引擎 native 回调线程里被调用：异常绝不能穿过
+                                // JNI 边界（native 不检查 pending exception），转成
+                                // 取消信号，由 stream() 的调用线程统一抛出。
+                                try {
+                                    streamSink.onPcm(data, data.length);
+                                } catch (Throwable t) {
+                                    currentSinkError = t;
+                                    currentCancelled = true;
+                                }
+                            }
                             else if (sink != null) sink.add(data);
                         } else if (msgType == 1409) {
                             st[0] = 1;

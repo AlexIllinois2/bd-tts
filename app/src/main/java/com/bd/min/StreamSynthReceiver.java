@@ -18,8 +18,8 @@ import java.io.OutputStream;
 /**
  * 命令行验证「系统 TTS / Legado 的流式路径」在不同后端模式下的表现。
  * 与 MiniSynthReceiver（直调 MttsRuntime）不同，这里走的是 BdTtsService.onSynthesizeText
- * 实际调用的 EngineController.synthesizeStream → doSynthesize → 后端裁决，
- * 覆盖注音前端 / PinyinInline / 崩溃守护 / 自动降级 / lastBackend 状态。
+ * 实际调用的 EngineController.synthesizeStream（真流式：引擎逐块回调）→ MttsRuntime.stream，
+ * 覆盖注音前端 / PinyinInline / 崩溃守护 / lastBackend 状态。
  *
  * <pre>
  * # 1) 显式强选 mtts（验证完自动恢复原设置）

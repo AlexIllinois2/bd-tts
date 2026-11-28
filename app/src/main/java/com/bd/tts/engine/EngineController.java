@@ -330,8 +330,11 @@ public final class EngineController {
     }
 
     /**
-     * 流式合成入口：mtts 不支持逐帧回调，整段合成后一次性交给 sink，
-     * 对系统 TTS / Legado 的表现与真正的流式一致。
+     * 流式合成（系统 TTS / Legado 用）：真流式——引擎每产出一块 PCM 就经 sink 转发
+     * （引擎 native 回调线程），调用方拿到第一块即可开播，合成与播放重叠。
+     * 此前本方法是「整句收集完一次性回调」：Legado 逐句发 utterance、系统播完一句
+     * 才合成下一句，整句合成时间（实测长句 ~1.2x 实时）全部暴露成句间隔；
+     * 真流式把间隔压到引擎出首块的延迟。注音链路与 doSynthesize 的 mtts 分支一致。
      */
     public void synthesizeStream(String text, SoundProfile profile,
                                  int ratePercent, int pitchPercent,
@@ -342,23 +345,32 @@ public final class EngineController {
             return;
         }
         SoundProfile p = profile == null ? SoundProfiles.active(app) : profile;
-        List<EngineOption> opts = p.toOptions();
-        int speed = p.speedFor(ratePercent);
-        // 注音前端：同 doSynthesize，先转全注音再进 PinyinInline / 兜底路径。
-        // （synthesizeStream 之后的 fallback 会进 doSynthesize，那里再调一次无害：
-        // 全注音文本在适配层走无汉字快速直通。）
-        String annotated = TextFrontend.annotate(app, text);
-        if (annotated != null) text = annotated;
-        // 内联拼音在这里先转换一次；进 synthesizeInternal 时 <speak> 前缀直通，
-        // 选项键替换不重复。
-        PinyinInline.Result py = PinyinInline.convert(text);
-        if (py.ssml) {
-            text = py.text;
-            opts = withTextType(opts, "ssml");
+        synchronized (synthLock) {
+            // 注音前端：裸文本先转全注音再进 PinyinInline；前端未热 / 失败返回 null 走原文。
+            String annotated = TextFrontend.annotate(app, text);
+            if (annotated != null) text = annotated;
+            PinyinInline.Result py = PinyinInline.convert(text);
+            String plainAnnotated = text;
+            if (py.ssml) text = py.text;
+            Prefs prefs = Prefs.get(app);
+            long t0 = System.currentTimeMillis();
+            try {
+                ResourceRoot.Prepare prep = ResourceRoot.prepare(app, prefs.voice());
+                voices = prep.voices;
+                String mttsText = py.ssml ? text : plainAnnotated;
+                String mttsType = py.ssml ? "ssml" : "plain";
+                android.util.Log.i(TAG, "mtts 系统TTS流式送引擎 type=" + mttsType
+                        + " text=" + (mttsText.length() > 80 ? mttsText.substring(0, 80) + "…" : mttsText));
+                MttsRuntime.get(app).stream(mttsText, prep.root.getAbsolutePath(),
+                        prefs.voice(), 90000, mttsType, sink);
+                lastBackend = "mtts";
+                lastSynthMs = System.currentTimeMillis() - t0;
+                status = "mtts 系统TTS流式 · " + prep.sourceId;
+            } catch (Exception e) {
+                status = "mtts 系统TTS流式失败：" + e.getMessage();
+                throw e;
+            }
         }
-        lastOptions = opts == null || opts.isEmpty() ? "（无扩展选项）" : opts.toString();
-        byte[] pcm = synthesizeInternal(text, speed, p.pitchFor(pitchPercent), p.volume(), opts);
-        sink.onPcm(pcm, pcm.length);
     }
 
     /** 给首页「运行状态」用：进程内 JNI 是否已被崩溃守护挡住。 */
@@ -382,6 +394,9 @@ public final class EngineController {
         if (handle != 0) {
             try { NativeEngine.stop(handle); } catch (Throwable ignored) {}
         }
+        // 系统 TTS 的取消入口（onStop）：内嵌引擎也要停，否则客户端 stop 后
+        // 旧句仍在引擎里生成，下一个 utterance 会被 synchronized 卡到它结束。
+        try { MttsRuntime.get(app).cancelCurrent(); } catch (Throwable ignored) {}
     }
 
     /** 给设置页用的自检（不抛异常）。 */

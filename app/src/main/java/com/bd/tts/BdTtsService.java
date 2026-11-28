@@ -181,7 +181,8 @@ public class BdTtsService extends TextToSpeechService {
         final int channels = widener.active() ? 2 : 1;
 
         // 流式：第一块 PCM 到达就 start() 并开始喂 audioAvailable，不用等整章合成完。
-        // mtts 后端整句返回后一次性回调，听感与逐帧流式一致。
+        // 引擎真流式（MttsRuntime.stream）：每块 PCM 由引擎 native 回调线程逐块送达，
+        // 系统边收边播，合成与播放重叠，句间隔只剩引擎出首块的延迟。
         final boolean[] started = {false};
         final int max = Math.max(4096, callback.getMaxBufferSize());
         PcmSink sink = (buf, len) -> {
