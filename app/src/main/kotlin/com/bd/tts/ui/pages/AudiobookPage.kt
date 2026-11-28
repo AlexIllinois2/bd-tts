@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -59,6 +60,7 @@ import com.bd.tts.audiobook.AudiobookState
 import com.bd.tts.audiobook.AudiobookText
 import com.bd.tts.audiobook.BookPrefs
 import com.bd.tts.audiobook.SleepTimer
+import com.bd.tts.audiobook.TtsAnnotator
 import com.bd.tts.audiobook.TtsBook
 import com.bd.tts.audiobook.TtsBooks
 import com.bd.tts.ui.Actions
@@ -195,6 +197,33 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
         }
     }
 
+    // 「txt 转 tts」：选一个 txt，后台经注音前端生成 <名>.tts + <名>-prompt.md
+    // （落在 Download/），交给 agent 按 prompt 校对注音后再添加进书架。
+    val genPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (TtsAnnotator.state.value.running) {
+            toast("上一个还在生成中，请先取消或等待完成")
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val name = withContext(Dispatchers.IO) {
+                Actions.displayName(ctx, uri).ifBlank { "听书" }
+            }
+            TtsAnnotator.start(ctx.applicationContext, uri, name)
+            toast("开始生成注音 tts，完成后会提示")
+        }
+    }
+
+    // 生成进度 / 完成提示
+    val genState by TtsAnnotator.state.collectAsStateWithLifecycle()
+    LaunchedEffect(genState.message) {
+        if (genState.message.isNotBlank()) {
+            toast(genState.message)
+            TtsAnnotator.clearMessage()
+        }
+    }
+
     fun ensureNotifPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
@@ -236,6 +265,25 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
                 ) {
                     ActionButton("添加 .tts 文件", Icons.Default.Add,
                         { picker.launch(arrayOf("*/*")) }, Modifier.weight(1f))
+                    ActionButton("txt 转 tts", Icons.Default.Create,
+                        { genPicker.launch(arrayOf("*/*")) }, Modifier.weight(1f))
+                }
+                if (genState.running) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (genState.total > 0)
+                                "${genState.phase} ${genState.done}/${genState.total} 行"
+                            else genState.phase,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = { TtsAnnotator.cancel() }) { Text("取消") }
+                    }
                 }
                 if (booksLoading) {
                     Text("加载中…",
