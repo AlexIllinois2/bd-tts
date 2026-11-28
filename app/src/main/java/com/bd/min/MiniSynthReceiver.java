@@ -34,22 +34,32 @@ public final class MiniSynthReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         final String text = intent.getStringExtra("text");
+        final String textType = intent.getStringExtra("texttype");
+        final boolean raw = intent.getBooleanExtra("raw", false);
         final Context app = context.getApplicationContext();
-        log(app, "START text=" + text);
+        log(app, "START text=" + text + " texttype=" + textType + " raw=" + raw);
         HandlerThread ht = new HandlerThread("MiniSynth");
         ht.start();
-        new Handler(ht.getLooper()).post(() -> synth(app, text == null ? "今天天气不错。" : text));
+        new Handler(ht.getLooper()).post(() -> synth(app,
+                text == null ? "今天天气不错。" : text, textType, raw));
     }
 
-    private static void synth(Context ctx, String raw) {
+    private static void synth(Context ctx, String rawText, String textType, boolean raw) {
         try {
             // 清空状态文件
             new FileOutputStream(STATUS, false).close();
 
             // bd-tts 注音前端（全注音 [[字词|pin1]] → 引擎按数字调朗读）
-            String annotated = TextFrontend.annotate(ctx, raw);
-            String text = annotated == null ? raw : annotated;
-            log(ctx, "annotated=" + text);
+            // raw=true 时直通（用于对照实验：手动喂 SSML / 注音原文）
+            String annotated = raw ? rawText : TextFrontend.annotate(ctx, rawText);
+            String text = annotated == null ? rawText : annotated;
+            if (!raw && textType == null) {
+                // 正式路径：注音原文 → SSML phoneme，走引擎 SsmlPhonemeNode 解析
+                com.bd.tts.engine.PinyinInline.Result py =
+                        com.bd.tts.engine.PinyinInline.convert(text);
+                if (py.ssml) { text = py.text; textType = "ssml"; }
+            }
+            log(ctx, "annotated=" + text + " type=" + textType);
 
             // 资源根：midu_effective（含 licbag + ptl.dat），确保就位
             String voice = Prefs.get(ctx).voice();
@@ -58,7 +68,7 @@ public final class MiniSynthReceiver extends BroadcastReceiver {
             log(ctx, "voiceRoot=" + voiceRoot + " source=" + prep.sourceId);
 
             MttsRuntime rt = MttsRuntime.get(ctx);
-            byte[] pcm = rt.synth(text, voiceRoot, 30000);
+            byte[] pcm = rt.synth(text, voiceRoot, 30000, textType);
             log(ctx, "pcmBytes=" + (pcm == null ? -1 : pcm.length) + " ready=" + rt.isReady());
 
             if (pcm != null && pcm.length > 0) {

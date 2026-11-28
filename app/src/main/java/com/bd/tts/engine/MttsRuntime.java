@@ -137,8 +137,14 @@ public final class MttsRuntime {
         }
     }
 
-    /** 合成一整段，返回 PCM（16bit/24k）。阻塞调用，勿在 UI 线程。 */
+    /** 合成一整段，返回 PCM（16bit/24k）。默认 plain（兼容旧的 [[...]] 注音调用）。 */
     public byte[] synth(final String text, final String voiceRoot, int timeoutMs) throws Exception {
+        return synth(text, voiceRoot, timeoutMs, "plain");
+    }
+
+    /** textType: plain / ssml / json（见 SpeechEngineDefines.TTS_TEXT_TYPE_*）。 */
+    public byte[] synth(final String text, final String voiceRoot, int timeoutMs,
+                        final String textType) throws Exception {
         if (!init()) throw new IllegalStateException("MttsRuntime 未就绪: " + lastError);
 
         final List<byte[]> chunks = new ArrayList<>();
@@ -169,7 +175,7 @@ public final class MttsRuntime {
             mSetStr.invoke(bridge, handle, "authenticate_type", "pre_bind");
             mSetStr.invoke(bridge, handle, "license_directory", voiceRoot);
             mSetStr.invoke(bridge, handle, "tts_scenario", "novel");
-            mSetStr.invoke(bridge, handle, "tts_text_type", "plain");
+            mSetStr.invoke(bridge, handle, "tts_text_type", textType == null ? "plain" : textType);
             mSetBool.invoke(bridge, handle, "tts_enable_progress", true);
             mSetBool.invoke(bridge, handle, "prevent_player_creation", true);
             mSetStr.invoke(bridge, handle, "tts_voice_offline", "other");

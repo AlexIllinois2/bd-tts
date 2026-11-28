@@ -166,20 +166,39 @@ host2 作为最后兜底可达。
 - 流式 `synthesizeStream` 的 AUTO 也交给 `doSynthesize` 裁决，系统 TTS/Legado 同样能用 mtts
   （mtts 不支持逐帧，整段返回后一次性回调）。
 
-## 合并回主项目后发现的 bug（2026-11-27，已修）
+## 注音符号被朗读出来的 bug（2026-11-27~28，已修）
 
-主项目打包真机复测时，系统 TTS 流式路径出现 10 倍时长异常："今天天气不错。" 输出
-`731840B / 15.25s / 42 chunks`（正常应为 71840B / 1.5s），短文本"你好"同样 342400B。
-直调 `MiniSynthReceiver` 路径始终正常。
+`tts_text_type` 的合法值见 `SpeechEngineDefines.TTS_TEXT_TYPE_*`：`plain` / `ssml` / `json`。
+引擎 so 内含完整 `SsmlPhonemeNode` 解析器，**必须送 SSML + `tts_text_type=ssml`** 才会
+按 `<phoneme ph="...">` 的数字调朗读。
 
-根因：`PinyinInline.convert` 把 `[[字词|pin1]]` 注音转成 SSML `<speak><phoneme...>`，
-`doSynthesize` 把 text 换成 SSML 并标 `tts_text_type=ssml`；但 mtts 引擎走的是硬编码
-`tts_text_type=plain`，会把 `<phoneme>` 标签当文字念。对照实验确认（直调 plain 模式）：
-`[[你好|ni3 hao3]]` → 102080B 正常，而同内容 SSML → 342880B 暴涨。
+演进过程（两次真机实测纠正了误判）：
 
-修复：`EngineController.doSynthesize` 保留一份 convert 前的注音原文 `plainAnnotated`，
-mtts 分支改用它（引擎 plain 模式原生认 `[[...]]`）；SSML 只留给 host2/g2p 后端。
-修复后实测：流式 mtts `71840B / 3.18s`（与直调一致），AUTO+guarded 同理正常。
+1. 2026-11-27：初次嫁接后流式路径 10 倍时长（731840B），根因是 `PinyinInline.convert`
+   产出 SSML 却仍标 `plain`，引擎把 `<phoneme>` 标签当文字念。当时按「对照组
+   `[[你好|ni3 hao3]]` + plain = 102080B，看似正常」的时长判据，误判为「引擎 plain
+   原生认 `[[...]]`」，改成送注音原文 + plain。
+2. 2026-11-28：用户反馈「朗读把注音的符号都朗读出来了」。重做对照实验（receiver
+   加 `--es texttype` / `--ez raw` 开关）证明上一次判据错了：
+   - `[[你好|ni3 hao3]]` + **plain** → 102080B（约 2.1s），多出的约 1.3s 就是
+     方括号、竖线、拼音字母被逐字念出来；
+   - `<speak><phoneme alphabet="py" ph="ni3 hao3">你好</phoneme></speak>` + **ssml**
+     → 39200B（约 0.8s），正常两音节时长，符号不再出现；
+   - `ph="yi2 ge4"` 与 `ph="yi1 ge4"` 输出逐字节不同，证明引擎真按 phoneme 发音。
+
+最终修复：
+- `MttsRuntime.synth` 增加 `textType` 参数（保留旧 3 参重载默认 plain）；
+- `EngineController.doSynthesize` 的 mtts 分支：`py.ssml` 为真时送 SSML + `ssml`，
+  否则退回原文 + `plain`（前端未热时的降级，走引擎自带 g2p）；加 `mtts 送引擎 type=`
+  诊断日志，便于确认实际走的分支；
+- `MiniSynthReceiver` 默认路径同样先 `PinyinInline.convert` 再送；另加 `--es texttype`
+  和 `--ez raw` 便于对照实验。
+
+真机验证（前端就绪后，stream 路径）：`mtts 送引擎 type=ssml text=<speak><phoneme
+alphabet="py" ph="jin1 tian1 tian1 qi4">今天天气</phoneme>…`，PCM `71840B / 1.5s /
+非零 88.7% / RMS 5398`，进程存活。前端 warmup 是异步的，进程冷启动前几次会
+`type=plain` 降级（正常，无注音但也不会念符号），等 `TextFrontend: 注音前端就绪`
+日志后再测才是热态路径。
 
 ## 仍需留意
 
