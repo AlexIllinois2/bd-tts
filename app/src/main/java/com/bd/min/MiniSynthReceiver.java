@@ -68,7 +68,7 @@ public final class MiniSynthReceiver extends BroadcastReceiver {
             log(ctx, "voiceRoot=" + voiceRoot + " source=" + prep.sourceId);
 
             MttsRuntime rt = MttsRuntime.get(ctx);
-            byte[] pcm = rt.synth(text, voiceRoot, 30000, textType);
+            byte[] pcm = rt.synth(text, voiceRoot, voice, 30000, textType);
             log(ctx, "pcmBytes=" + (pcm == null ? -1 : pcm.length) + " ready=" + rt.isReady());
 
             if (pcm != null && pcm.length > 0) {

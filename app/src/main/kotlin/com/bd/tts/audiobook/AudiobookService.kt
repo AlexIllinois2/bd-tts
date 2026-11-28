@@ -647,16 +647,29 @@ class AudiobookService : Service() {
                 }
             }
             // 数据写完不等于播完，等缓冲排空才进入下一行。
+            // 余量只给 300ms：AudioTrack 排空通常几十毫秒；旧代码 +5000ms 在
+            // playbackHeadPosition 停滞的机型上会让每句白等 5 秒（实测句间隔 >5s）。
+            // 再加停滞检测：连续 20 次（200ms）进度不动就认定已排空，提前进入下一句。
             val totalFrames = data.size / frameBytes
             val deadline = SystemClock.elapsedRealtime() +
-                    data.size / (24L * frameBytes) + 5000L
+                    data.size / (24L * frameBytes) + 300L
+            var lastPos = -1
+            var stagnant = 0
             while (ok && g == gen.get() && track.playbackHeadPosition < totalFrames
                 && SystemClock.elapsedRealtime() < deadline) {
                 if (paused) {
                     track.pause()
                     if (!waitWhilePaused(g)) { ok = false; break }
                     track.play()
-                } else if (!sleepShort(10)) { ok = false; break }
+                    lastPos = -1
+                    stagnant = 0
+                } else {
+                    if (!sleepShort(10)) { ok = false; break }
+                    val pos = track.playbackHeadPosition
+                    stagnant = if (pos <= lastPos) stagnant + 1 else 0
+                    lastPos = pos
+                    if (stagnant >= 20) break
+                }
             }
             if (ok) AudiobookState.update { it.copy(fraction = calcFraction(unit, 1f)) }
         } catch (t: Throwable) {

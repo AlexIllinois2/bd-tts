@@ -271,7 +271,8 @@ public final class EngineController {
             String mttsType = py.ssml ? "ssml" : "plain";
             android.util.Log.i(TAG, "mtts 送引擎 type=" + mttsType
                     + " text=" + (mttsText.length() > 80 ? mttsText.substring(0, 80) + "…" : mttsText));
-            byte[] pcm = MttsRuntime.get(app).synth(mttsText, prep.root.getAbsolutePath(), 90000, mttsType);
+            byte[] pcm = MttsRuntime.get(app).synth(mttsText, prep.root.getAbsolutePath(),
+                    p.voice(), 90000, mttsType);
             if (pcm == null || pcm.length == 0)
                 throw new IllegalStateException("mtts 合成无 PCM：" + MttsRuntime.get(app).lastError());
             lastBackend = "mtts";

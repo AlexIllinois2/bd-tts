@@ -19,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -56,7 +55,9 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
     // 进页面就枚举语音包里的音色，否则下拉只有当前一项，用户根本没法切换。
     LaunchedEffect(refresh) {
         Actions.listVoices(ctx) { list, _ ->
-            if (list.isNotEmpty()) voices = (list + voice).distinct()
+            if (list.isNotEmpty()) voices = (list + voice)
+                .filterNot { it.equals("BV001", ignoreCase = true) }
+                .distinct().ifEmpty { listOf(voice) }
         }
     }
 
@@ -67,9 +68,10 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             ctx.contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (_: Exception) {}
-        prefs.customPath(uri.toString())
-        Actions.invalidate(ctx)
-        toast("已选择语音包文件夹，下次合成生效")
+        Actions.verifyVoicePackage(ctx, uri.toString()) { ok, msg ->
+            if (ok) Actions.invalidate(ctx)
+            toast(msg)
+        }
     }
     val zipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri ->
@@ -78,9 +80,10 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             ctx.contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (_: Exception) {}
-        prefs.customPath(uri.toString())
-        Actions.invalidate(ctx)
-        toast("已选择语音包 zip，下次合成生效")
+        Actions.verifyVoicePackage(ctx, uri.toString()) { ok, msg ->
+            if (ok) Actions.invalidate(ctx)
+            toast(msg)
+        }
     }
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -106,12 +109,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                     ActionButton("选择语音包", Icons.Default.Edit,
                         { pickerOpen = true }, Modifier.fillMaxWidth())
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActionButton("试读 ptl.dat", Icons.Default.PlayArrow, {
-                        Actions.probeSource(ctx) { toast(it) }
-                    }, Modifier.fillMaxWidth())
-                }
             }
         }
 
@@ -119,7 +116,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             SectionLabel("音色")
             GroupCard {
                 DropdownRow(Icons.Default.Settings, "当前音色",
-                    "语音包里的所有音色；切换后下次合成按新音色重启引擎",
+                    "语音包里的可用音色（已隐藏无声的 BV001）；切换后下次合成生效",
                     voices, voice, onSelect = {
                         voice = it; prefs.voice(it); Actions.invalidate(ctx)
                         toast("音色=$it · 下次合成按新音色重启引擎")

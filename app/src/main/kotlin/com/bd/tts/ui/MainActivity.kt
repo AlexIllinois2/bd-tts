@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
             com.bd.tts.legado.LegadoHttpService.start(this)
         }
         // 听书通知栏点进来时直接落到听书页。
-        val initialTab = if (intent?.getStringExtra("tab") == "audiobook") 1 else 0
+        val initialTab = if (intent?.getStringExtra("tab") == "audiobook") 2 else 0
         setContent { BdTheme { AppScaffold(initialTab) } }
     }
 }
@@ -57,12 +57,12 @@ private data class Tab(val title: String, val short: String, val icon: ImageVect
 private fun AppScaffold(initialTab: Int = 0) {
     val tabs = listOf(
         Tab("首页", "首页", Icons.Default.Home),
-        Tab("听书", "听书", Icons.Default.Headphones),
         Tab("声音", "声音", Icons.Default.Settings),
+        Tab("听书", "听书", Icons.Default.Headphones),
         Tab("规则", "规则", Icons.Default.List)
     )
     // 原「语音源 · 诊断」页改名首页并置顶；发音页从底部导航移除，
-    // 改为规则页里「表单编辑」的弹窗入口；听书页排在第二位。
+    // 改为规则页里「表单编辑」的弹窗入口；听书页排在声音之后。
     var tab by remember { mutableIntStateOf(initialTab) }
     var refresh by remember { mutableIntStateOf(0) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -100,8 +100,8 @@ private fun AppScaffold(initialTab: Int = 0) {
         Box(Modifier.padding(pad)) {
             when (tab) {
                 0 -> SourcePage(refresh, toast)
-                1 -> AudiobookPage(refresh, toast)
-                2 -> SoundPage(refresh, toast)
+                1 -> SoundPage(refresh, toast)
+                2 -> AudiobookPage(refresh, toast)
                 else -> RulesPage(refresh, toast)
             }
         }

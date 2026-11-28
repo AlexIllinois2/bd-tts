@@ -282,7 +282,8 @@ object Actions {
             val s = ResourceRoot.resolve(c, Prefs.get(c).voice())
             val v = s.listVoices().toList()
             s.close()
-            v to ""
+            // BV001（不带 24k）实测无声，不展示给用户，避免误选后以为引擎坏了。
+            v.filterNot { it.equals("BV001", ignoreCase = true) } to ""
         } catch (e: Exception) { emptyList<String>() to (e.message ?: "未知错误") }
         ui { done(list, err) }
     }
@@ -296,6 +297,31 @@ object Actions {
             else "读到 zh-cn/ptl.dat：$st"
         } catch (e: Exception) { "失败：${e.message}" }
         ui { done(msg) }
+    }
+
+    /**
+     * 用户选了语音包后先验证再落地：临时切换到新路径试读 zh-cn/ptl.dat 与授权文件，
+     * 无效就恢复原路径，不把坏包留给用户。回调在主线程。
+     */
+    fun verifyVoicePackage(c: Context, path: String, done: (Boolean, String) -> Unit) = bg {
+        val prefs = Prefs.get(c)
+        val old = prefs.customPath()
+        prefs.customPath(path)
+        val result = try {
+            val s = ResourceRoot.resolve(c, prefs.voice())
+            val ptl = s.fingerprint("zh-cn/ptl.dat")
+            val lic = s.fingerprint("speech_license.licbag")
+            s.close()
+            when {
+                ptl.startsWith("-1:") -> false to "读不到 zh-cn/ptl.dat，未添加该语音包"
+                lic.startsWith("-1:") -> false to "缺少 speech_license.licbag，未添加该语音包"
+                else -> true to "语音包验证通过，已添加"
+            }
+        } catch (e: Exception) {
+            false to "验证失败：${e.message}，未添加该语音包"
+        }
+        if (!result.first) prefs.customPath(old)
+        ui { done(result.first, result.second) }
     }
 
     fun invalidate(c: Context) = EngineController.get(c).invalidate()
