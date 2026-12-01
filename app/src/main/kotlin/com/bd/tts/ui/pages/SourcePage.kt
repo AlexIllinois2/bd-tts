@@ -11,18 +11,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,7 +35,6 @@ import com.bd.tts.ui.Actions
 import com.bd.tts.ui.DropdownRow
 import com.bd.tts.ui.GroupCard
 import com.bd.tts.ui.SectionLabel
-import com.bd.tts.ui.SettingRow
 import com.bd.tts.util.Prefs
 
 @Composable
@@ -48,8 +43,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
     val prefs = remember { Prefs.get(ctx) }
     var voice by remember(refresh) { mutableStateOf(prefs.voice()) }
     var voices by remember(refresh) { mutableStateOf(listOf(voice)) }
-    var diagOpen by remember { mutableStateOf(false) }
-    var diag by remember(refresh) { mutableStateOf(Actions.diagnostics(ctx)) }
     var pickerOpen by remember { mutableStateOf(false) }
 
     // 进页面就枚举语音包里的音色，否则下拉只有当前一项，用户根本没法切换。
@@ -128,31 +121,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                             else toast("没枚举到音色：$err")
                         }
                     }, Modifier.fillMaxWidth())
-                }
-            }
-        }
-
-        item {
-            SectionLabel("环境诊断", trailing = {
-                TextButton(onClick = { diagOpen = !diagOpen; diag = Actions.diagnostics(ctx) }) {
-                    Text(if (diagOpen) "收起" else "展开")
-                }
-            })
-            GroupCard {
-                SettingRow(Icons.Default.Info, "ABI / 库 / 资源自检",
-                    "展开看完整报告；排查 MuMu、缺库时用", onClick = { diagOpen = !diagOpen })
-                if (diagOpen) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        // 报告很长，限高并内部滚动，避免把整个诊断页撑成一屏放不下的长卡片。
-                        Text(diag, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.heightIn(max = 320.dp)
-                                .verticalScroll(rememberScrollState()))
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(onClick = {
-                            if (Actions.copy(ctx, "diagnostics", diag)) toast("已复制诊断报告")
-                        }) { Text("复制报告") }
-                    }
                 }
             }
         }

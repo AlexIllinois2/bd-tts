@@ -23,7 +23,6 @@ import com.bd.tts.sound.SoundProfiles
 import com.bd.tts.sound.StereoWiden
 import com.bd.tts.source.Provisioner
 import com.bd.tts.source.ResourceRoot
-import com.bd.tts.util.Diagnostics
 import com.bd.tts.util.Io
 import com.bd.tts.util.Prefs
 import java.io.File
@@ -258,8 +257,6 @@ object Actions {
     fun rollback(c: Context): String = try {
         if (RuleManager.rollbackUpstream(c)) "已回滚到上一版 · ${applyRules(c)}" else "没有上一版"
     } catch (e: Exception) { "回滚失败：${e.message}" }
-
-    fun diagnostics(c: Context): String = Diagnostics.report(c)
 
     fun statusLines(c: Context): List<Pair<String, String>> {
         val p = Prefs.get(c)
