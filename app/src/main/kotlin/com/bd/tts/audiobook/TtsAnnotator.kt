@@ -16,9 +16,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.nio.ByteBuffer
 import java.nio.charset.Charset
-import java.nio.charset.CodingErrorAction
 
 /**
  * 「生成 tts」：把用户选的 txt 全文经注音前端转成 .tts（听书专用注音版），
@@ -92,46 +90,49 @@ object TtsAnnotator {
             // .tts 不是标准文本扩展名，MediaStore 会校验扩展名与 MIME 一致性，
             // 报 octet-stream 最稳（播放端只认字节流，不认 MIME）。
             createOutput(app, "$base.tts", "application/octet-stream").use { os ->
-                val w = OutputStreamWriter(os, Charsets.UTF_8)
-                BufferedReader(InputStreamReader(
-                    app.contentResolver.openInputStream(uri)
-                        ?: throw IllegalStateException("所选 txt 文件打不开"),
-                    charset)).use { r ->
-                    val batch = ArrayList<String>(BATCH_LINES)
-                    var first = true
-                    fun flushBatch() {
-                        if (batch.isEmpty()) return
-                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                        val out = if (batch.all { it.isBlank() }) batch
-                                  else annotateBatch(app, batch)
-                        for (line in out) {
-                            if (!first) w.write("\n")
-                            w.write(line)
-                            first = false
-                        }
-                        done += batch.size
-                        batch.clear()
-                        update(State(running = true, phase = "注音中", done = done, total = total))
-                    }
-                    while (true) {
-                        var line = r.readLine() ?: break
-                        // 去 BOM / \r（与 TtsBookReader 的行为一致）
-                        if (first && line.isNotEmpty()) line = line.removePrefix("\uFEFF")
-                        if (line.endsWith("\r")) line = line.removeSuffix("\r")
-                        // 空行 / 注释行原样直通，但会中断当前批（结构必须逐行保真）
-                        if (line.isBlank() || line.startsWith("#")) {
-                            flushBatch()
-                            if (!first) w.write("\n")
-                            w.write(line)
-                            first = false
-                            done++
+                // Writer 必须 close（use）而不能只关底层流：StreamEncoder 里
+                // 未满 8KB 的尾巴不 flush 就会丢，输出被截断在 8KB 整数倍。
+                OutputStreamWriter(os, Charsets.UTF_8).use { w ->
+                    BufferedReader(InputStreamReader(
+                        app.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("所选 txt 文件打不开"),
+                        charset)).use { r ->
+                        val batch = ArrayList<String>(BATCH_LINES)
+                        var first = true
+                        fun flushBatch() {
+                            if (batch.isEmpty()) return
+                            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                            val out = if (batch.all { it.isBlank() }) batch
+                                      else annotateBatch(app, batch)
+                            for (line in out) {
+                                if (!first) w.write("\n")
+                                w.write(line)
+                                first = false
+                            }
+                            done += batch.size
+                            batch.clear()
                             update(State(running = true, phase = "注音中", done = done, total = total))
-                            continue
                         }
-                        batch.add(line)
-                        if (batch.size >= BATCH_LINES) flushBatch()
+                        while (true) {
+                            var line = r.readLine() ?: break
+                            // 去 BOM / \r（与 TtsBookReader 的行为一致）
+                            if (first && line.isNotEmpty()) line = line.removePrefix("\uFEFF")
+                            if (line.endsWith("\r")) line = line.removeSuffix("\r")
+                            // 空行 / 注释行原样直通，但会中断当前批（结构必须逐行保真）
+                            if (line.isBlank() || line.startsWith("#")) {
+                                flushBatch()
+                                if (!first) w.write("\n")
+                                w.write(line)
+                                first = false
+                                done++
+                                update(State(running = true, phase = "注音中", done = done, total = total))
+                                continue
+                            }
+                            batch.add(line)
+                            if (batch.size >= BATCH_LINES) flushBatch()
+                        }
+                        flushBatch()
                     }
-                    flushBatch()
                 }
             }
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -183,12 +184,7 @@ object TtsAnnotator {
     }
 
     /**
-     * 输入编码探测（输出恒为 UTF-8，探测只决定怎么读）：
-     * ① BOM（UTF-8 / UTF-16LE / UTF-16BE）；
-     * ② 无 BOM 但采样里有 0x00 → UTF-16（合法 UTF-8 / GB 文本几乎不含 NUL），
-     *    按 0 在偶/奇位的分布判 LE / BE；
-     * ③ 严格 UTF-8 校验通过 → UTF-8（截尾重试，避免采样边界切碎多字节字符）；
-     * ④ 兜底 GB18030（GBK / GB2312 的超集，大陆中文 txt 最常见的非 UTF-8 编码）。
+     * 输入编码探测（输出恒为 UTF-8，探测只决定怎么读），判定规则见 TextCharset。
      */
     private fun detectCharset(app: Context, uri: Uri): Charset {
         val buf = ByteArray(64 * 1024)
@@ -205,32 +201,10 @@ object TtsAnnotator {
             Log.w(TAG, "编码探测读取失败，按 UTF-8 兜底：${t.message}")
             return Charsets.UTF_8
         }
-        if (n < 2) return Charsets.UTF_8
-
-        if (buf[0] == 0xEF.toByte() && buf[1] == 0xBB.toByte() && n >= 3 && buf[2] == 0xBF.toByte()) return Charsets.UTF_8
-        if (buf[0] == 0xFF.toByte() && buf[1] == 0xFE.toByte()) return Charsets.UTF_16LE
-        if (buf[0] == 0xFE.toByte() && buf[1] == 0xFF.toByte()) return Charsets.UTF_16BE
-
-        if (buf.contains(0.toByte())) {
-            var even = 0
-            var odd = 0
-            for (i in 0 until n) if (buf[i] == 0.toByte()) { if (i % 2 == 0) even++ else odd++ }
-            return if (odd >= even) Charsets.UTF_16LE else Charsets.UTF_16BE
-        }
-
-        // 严格 UTF-8 校验：采样末尾可能切碎多字节字符，末尾裁 1~3 字节重试。
-        for (trim in 0..3) {
-            try {
-                Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(buf, 0, n - trim))
-                return Charsets.UTF_8
-            } catch (_: Throwable) { /* 换下一个 trim 或落到 GB18030 */ }
-        }
-        Log.i(TAG, "输入编码判定为 GB18030（非 UTF-8 / UTF-16）")
-        return try { Charset.forName("GB18030") }
-               catch (_: Throwable) { Charset.forName("GBK") }
+        val cs = com.bd.tts.util.TextCharset.detect(buf, n)
+        if (cs != Charsets.UTF_8 && cs != Charsets.UTF_16LE && cs != Charsets.UTF_16BE)
+            Log.i(TAG, "输入编码判定为 GB18030（非 UTF-8 / UTF-16）")
+        return cs
     }
 
     /**

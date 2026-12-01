@@ -146,7 +146,9 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
             return@LaunchedEffect
         }
         idleSentences = withContext(Dispatchers.IO) {
-            val r = TtsBooks.open(ctx, selected) ?: return@withContext emptyList()
+            // open 可能抛（授权失效 / 不支持的编码）：空闲展示拿不到就算了，别炸重组协程。
+            val r = try { TtsBooks.open(ctx, selected) } catch (_: Throwable) { null }
+                ?: return@withContext emptyList()
             val off = TtsBooks.lineOffset(r, posLine)
             if (off < 0) return@withContext emptyList()
             val lr = r.readLineAt(off) ?: return@withContext emptyList()
@@ -176,8 +178,14 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
         scope.launch {
             val imported = mutableListOf<TtsBook>()
             for (uri in uris) {
+                val name = withContext(Dispatchers.IO) { Actions.displayName(ctx, uri) }
+                // SAF 只能按 MIME 收窄（部分 provider 会给空类型漏文件），扩展名兜底校验。
+                if (name.substringAfterLast('.', "").lowercase() !in setOf("txt", "tts")) {
+                    toast("仅支持 txt / tts 文件：$name")
+                    continue
+                }
                 val result = withContext(Dispatchers.IO) {
-                    runCatching { TtsBooks.import(ctx, uri, Actions.displayName(ctx, uri)) }
+                    runCatching { TtsBooks.import(ctx, uri, name) }
                 }
                 result.onSuccess { imported.add(it) }
                     .onFailure { toast("添加失败：${it.message}") }
@@ -263,8 +271,9 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ActionButton("添加 .tts 文件", Icons.Default.Add,
-                        { picker.launch(arrayOf("*/*")) }, Modifier.weight(1f))
+                    ActionButton("添加", Icons.Default.Add,
+                        { picker.launch(arrayOf("text/plain", "application/octet-stream")) },
+                        Modifier.weight(1f))
                     ActionButton("txt 转 tts", Icons.Default.Create,
                         { genPicker.launch(arrayOf("*/*")) }, Modifier.weight(1f))
                 }

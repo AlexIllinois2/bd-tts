@@ -47,6 +47,15 @@ public final class LocalZipSource implements VoiceSource {
 
     public String uri() { return uri; }
 
+    /** 来源当前是否可读（授权有效且文件存在）。只探测不读内容。 */
+    private boolean sourceReadable() {
+        try (InputStream probe = raw()) {
+            return probe != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private InputStream raw() throws Exception {
         if (uri.startsWith("content://"))
             return ctx.getContentResolver().openInputStream(Uri.parse(uri));
@@ -86,6 +95,17 @@ public final class LocalZipSource implements VoiceSource {
         if (ready) return;
         Io.ensureDir(root);
         File stamp = new File(root, ".zip_stamp");
+        // 来源可达性优先探测：SAF 授权在重装应用后可能被系统回收，zip 也可能被
+        // 移动/删除。核心资源已解到 midu_pkg 时降级离线继续（fingerprint/open 走
+        // root 里已解出的文件，当前音色照常合成），别让一条死 URI 打死整个朗读链路。
+        if (!sourceReadable()) {
+            if (stamp.isFile()) {
+                ready = true;
+                return;
+            }
+            throw new IllegalStateException("语音包无法访问（SAF 授权已失效或文件被移动/删除）"
+                    + "：请到首页重新选择语音包。来源=" + uri);
+        }
         if (stamp.isFile() && Io.readUtf8(stamp).trim().equals(stamp())) {
             scan(null);                // 上一轮已解好：只重建索引（含未解压条目的指纹），免解压
             ready = true;

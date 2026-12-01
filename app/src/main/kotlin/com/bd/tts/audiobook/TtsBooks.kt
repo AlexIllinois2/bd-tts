@@ -6,9 +6,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import com.bd.tts.util.TextCharset
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.nio.charset.Charset
 
 /**
  * 听书文件库（无索引，字节流式读取 + JNI 行数统计）。
@@ -32,7 +34,8 @@ data class TtsBook(
     val name: String,        // 不含扩展名的显示名
     val bytes: Long,         // 文件总字节数（仅用于显示大小）
     val lines: Int,          // 总行数；-1 = 未统计 / 统计失败（异步补）
-    val modified: Long
+    val modified: Long,
+    val txt: Boolean = false // true = .txt 原文（朗读套规则页规则）；false = .tts 注音（免规则）
 )
 
 /** 一次行读取的结果。所有偏移都是字节，0 基。 */
@@ -62,9 +65,36 @@ class TtsBookReader internal constructor(
     /** 供 TtsNative 做行号 ↔ 字节偏移转换；reader 关闭后该 fd 失效，调用方需保证句柄有效。 */
     val fd: Int = pfd.fd
 
+    /**
+     * 输入编码：open() 采样文件头判定后覆写（GBK/GB18030 的中文 txt 很常见）。
+     * 判定发生在任何行解码之前，行读取方法都在锁内，无并发可见性问题。
+     */
+    @Volatile internal var charset: Charset = Charsets.UTF_8
+
     private var pfdRef: ParcelFileDescriptor? = pfd
     private var input: FileInputStream? = FileInputStream(pfd.fileDescriptor)
     private val scanBuf = ByteArray(64 * 1024)
+
+    /**
+     * open() 专用：从文件头采样 64KB 供编码判定。直接读复用的内部流，不关任何
+     * 句柄（Android 的 FileInputStream 包一个外来 fd 时 close 会把底层 fd 一起关掉）。
+     * 采样推进的文件位置无关紧要：行读取前都会显式 seek；不可 seek 的 provider
+     * 走顺序读兜底，自己会重开流再跳字节。
+     */
+    @Synchronized
+    internal fun sampleHeadCharset(): Charset {
+        val stream = input ?: return Charsets.UTF_8
+        return try {
+            val buf = ByteArray(64 * 1024)
+            var n = 0
+            while (n < buf.size) {
+                val r = stream.read(buf, n, buf.size - n)
+                if (r <= 0) break
+                n += r
+            }
+            TextCharset.detect(buf, n)
+        } catch (_: Throwable) { Charsets.UTF_8 }
+    }
 
     /**
      * 把任意字节偏移对齐到"包含该字节的那一行的行首"：向前找 <= offset 的最后一个 \n 之后。
@@ -196,7 +226,7 @@ class TtsBookReader internal constructor(
     }
 
     private fun finishLine(out: ByteArrayOutputStream, start: Long, consumed: Long, hitNl: Boolean): LineRead {
-        var s = String(out.toByteArray(), Charsets.UTF_8)
+        var s = String(out.toByteArray(), charset)
         if (start == 0L && s.startsWith("\uFEFF")) s = s.substring(1)
         if (s.endsWith("\r")) s = s.substring(0, s.length - 1)
         val next = start + consumed
@@ -261,15 +291,16 @@ object TtsBooks {
         val pref = lib(c)
         val out = LinkedHashMap<String, TtsBook>()
         (pref.getStringSet(LIB_KEY, emptySet()) ?: emptySet()).forEach { raw ->
-            // 格式：id SEP name SEP bytes SEP modified SEP lines。
-            // 旧数据只有前 4 段，lines 缺省 -1，由异步统计补上。
-            val p = raw.split(SEP, limit = 5)
+            // 格式：id SEP name SEP bytes SEP modified SEP lines [SEP txt(1/0)]。
+            // 旧数据只有前 4 段：lines 缺省 -1 由异步统计补上；txt 缺省 false（旧按钮只收 .tts）。
+            val p = raw.split(SEP, limit = 6)
             if (p.size >= 4 && p[0].isNotBlank()) {
                 out[p[0]] = TtsBook(
                     id = p[0], name = p[1],
                     bytes = p[2].toLongOrNull() ?: -1,
                     modified = p[3].toLongOrNull() ?: -1,
-                    lines = if (p.size >= 5) p[4].toIntOrNull() ?: -1 else -1
+                    lines = if (p.size >= 5) p[4].toIntOrNull() ?: -1 else -1,
+                    txt = p.size >= 6 && p[5] == "1"
                 )
             }
         }
@@ -312,7 +343,8 @@ object TtsBooks {
 
     private fun writeRegistry(c: Context, books: Map<String, TtsBook>) {
         val set = books.values.map {
-            "${it.id}$SEP${it.name}$SEP${it.bytes}$SEP${it.modified}$SEP${it.lines}"
+            "${it.id}$SEP${it.name}$SEP${it.bytes}$SEP${it.modified}$SEP${it.lines}" +
+                "$SEP${if (it.txt) "1" else "0"}"
         }.toSet()
         lib(c).edit().putStringSet(LIB_KEY, set).apply()
     }
@@ -341,12 +373,25 @@ object TtsBooks {
         cache[id]?.let { return it }
         val book = readRegistry(c)[id] ?: return null
         val uri = try { Uri.parse(id) } catch (_: Throwable) { return null }
-        val d = try { c.contentResolver.openFileDescriptor(uri, "r") } catch (_: Throwable) { null }
-            ?: return null
+        // 授权失效（重装应用后被系统回收）单列：吞掉会变成误导性的「无法获取文件大小」。
+        val d = try {
+            c.contentResolver.openFileDescriptor(uri, "r")
+        } catch (e: SecurityException) {
+            throw IllegalStateException("听书文件访问授权已失效：请到听书页重新添加这本听书（${book.name}）")
+        } catch (_: Throwable) { null } ?: return null
         // 管道 fd 的 statSize 为 -1，退回登记时查询到的大小。
         val size = try { d.statSize } catch (_: Throwable) { -1L }
             .takeIf { it > 0 } ?: book.bytes
         val reader = TtsBookReader(c.applicationContext.contentResolver, uri, id, size, d)
+        // 输入编码只影响解码：GBK/GB18030 的中文 txt 很常见，按采样判定解码。
+        // UTF-16 与「按 0x0A 扫行 + 字节偏移」模型不兼容（0x0A 会落在码元内），
+        // 直接拒绝并给转换建议，别让行数/进度全错还读出乱码。
+        val cs = reader.sampleHeadCharset()
+        if (cs == Charsets.UTF_16LE || cs == Charsets.UTF_16BE) {
+            reader.close()
+            throw IllegalStateException("这本 txt 是 UTF-16 编码，听书暂不支持：请另存为 UTF-8 或 ANSI(GBK) 后重新添加")
+        }
+        reader.charset = cs
         cache[id] = reader
         return reader
     }
@@ -385,6 +430,7 @@ object TtsBooks {
 
         val raw = (hintName?.substringAfterLast('/') ?: "")
             .takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "听书"
+        val txt = raw.substringAfterLast('.', "").equals("txt", ignoreCase = true)
         val name = raw.substringBeforeLast('.', raw)
             .replace(Regex("[\\\\/:*?\"<>|\\r\\n$SEP]"), "_")
             .trim()
@@ -394,7 +440,7 @@ object TtsBooks {
         // lines 先记 -1：添加必须瞬时。行数由调用方在 IO 线程异步调 refreshLineCount 补齐。
         val book = TtsBook(
             id = id, name = name, bytes = querySize(c, uri),
-            lines = -1, modified = System.currentTimeMillis()
+            lines = -1, modified = System.currentTimeMillis(), txt = txt
         )
         reg[id] = book
         writeRegistry(c, reg)

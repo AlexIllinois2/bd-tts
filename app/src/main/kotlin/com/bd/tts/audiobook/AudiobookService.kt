@@ -427,12 +427,13 @@ class AudiobookService : Service() {
     private fun produceIntoQueue(
         g: Int, id: String, requestedLine: Int, requestedSentence: Int
     ) {
-        // 整段朗读期间切到「无规则」：发音只由 .tts 的 [[字词|拼音]] 决定。
-        // 只切换一次，连续合成不会反复重建引擎；停止时再切回用户规则。
+        // 听书期间规则按书的格式切换：.tts 注音书不套规则（发音全靠 [[字词|拼音]]），
+        // .txt 原文书套正常规则（跟随规则页总开关）。只在模式变化时重建引擎；
         // 放在 producer 线程：停 daemon 可能要等它退出，别卡住主线程。
+        val noRules = TtsBooks.get(this, id)?.txt != true
         if (!bookModeLeaving && g == gen.get()) {
-            try { EngineController.get(this).enterBookMode() }
-            catch (t: Throwable) { Log.w(TAG, "进入无规则听书模式失败：${t.message}") }
+            try { EngineController.get(this).enterBookMode(noRules) }
+            catch (t: Throwable) { Log.w(TAG, "切换听书规则模式失败：${t.message}") }
         }
         if (g != gen.get()) {
             // 进入过程中被停止：刚切的模式要立刻退回，别污染后续朗读。
@@ -443,7 +444,8 @@ class AudiobookService : Service() {
             TtsBooks.open(this, id)
         } catch (t: Throwable) {
             Log.e(TAG, "打开听书文件失败", t)
-            producerError = "读取失败：${t.message}"
+            producerError = if (t is IllegalStateException) t.message ?: "读取失败"
+                            else "读取失败：${t.message}"
             return
         }
         if (g != gen.get()) return
@@ -493,7 +495,7 @@ class AudiobookService : Service() {
         while (g == gen.get() && !Thread.currentThread().isInterrupted) {
             val unit = cursor.next() ?: break
             try {
-                streamUnit(g, unit, q)
+                streamUnit(g, unit, q, noRules)
             } catch (e: InterruptedException) {
                 return   // 跳行 / 停止：静默退出，不算错误
             } catch (t: Throwable) {
@@ -512,9 +514,10 @@ class AudiobookService : Service() {
      * 引擎出首块的延迟。结束后补一个排空哨兵，worker 等本句真正播完再进下一句。
      * offer 带超时 + 代数检查：跳行 / 停止时丢弃剩余块，不把引擎回调线程堵死。
      */
-    private fun streamUnit(g: Int, unit: PlayUnit, q: ArrayBlockingQueue<ReadyPcm>) {
+    private fun streamUnit(g: Int, unit: PlayUnit, q: ArrayBlockingQueue<ReadyPcm>, noRules: Boolean) {
         EngineController.get(this).synthesizeForBookStream(
             unit.text.take(MAX_SYNTH_CHARS), SoundProfiles.active(this), 100, 100,
+            noRules,
             PcmSink { pcm, _ ->
                 if (pcm.isEmpty()) return@PcmSink
                 val item = ReadyPcm(g, unit, pcm)

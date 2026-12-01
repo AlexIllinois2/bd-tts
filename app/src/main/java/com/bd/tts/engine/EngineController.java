@@ -32,8 +32,10 @@ public final class EngineController {
     private volatile boolean nativeUsable = true;
     // 规则内容签名：规则是引擎 init 时读的，签名变了必须重建引擎。
     private volatile String appliedRuleShaNative = "";
-    /** 听书合成期间为 true：规则内容切到「无规则」，发音只靠 .tts 内联注音。 */
+    /** 听书合成期间为 true：规则按 bookNoRules 切换（.tts 免规则 / .txt 跟随规则页）。 */
     private volatile boolean bookMode = false;
+    /** 听书时前端是否套规则：.tts 注音书不套（发音全靠内联注音），.txt 原文书套。 */
+    private volatile boolean bookNoRules = false;
     // 合成串行锁：用独立锁而不是 this，是为了让 invalidate() / status() 不被长合成堵住。
     private final Object synthLock = new Object();
 
@@ -80,10 +82,11 @@ public final class EngineController {
     private static final String TAG = "EngineController";
 
     /** 按当前场景选择规则内容：引擎恒为空规则（发音由前端接管）；
-        merged 规则作为注音前端的增量输入，听书模式 / 规则总开关关闭时不启用。 */
+        merged 规则作为注音前端的增量输入，.tts 听书 / 规则总开关关闭时不启用。 */
     private RuleManager.Report applyRules() throws Exception {
-        RuleManager.Report rep = RuleManager.apply(app, bookMode);
-        TextFrontend.setRules(app, !bookMode && !rep.disabled,
+        boolean noRules = bookMode && bookNoRules;
+        RuleManager.Report rep = RuleManager.apply(app, noRules);
+        TextFrontend.setRules(app, !noRules && !rep.disabled,
                 RuleManager.mergedFile(app).getAbsolutePath());
         return rep;
     }
@@ -101,22 +104,25 @@ public final class EngineController {
     public void refreshRules() { applyRulesQuiet(); }
 
     /**
-     * 进入听书模式：整段朗读期间保持「无规则」，发音完全由 .tts 里的
-     * [[字词|拼音]] 决定。规则内容签名变化时只重建一次引擎，之后连续合成不再重启。
+     * 进入听书模式。noRules 按书的格式定：.tts 注音书传 true（不套规则，发音完全
+     * 由 [[字词|拼音]] 决定）；.txt 原文书传 false（走正常规则合并，跟随规则页总开关）。
+     * 模式没变时直接返回，连续合成不重建；变化时只重建一次。
      */
-    public void enterBookMode() throws Exception {
+    public void enterBookMode(boolean noRules) throws Exception {
         synchronized (synthLock) {
-            if (bookMode) return;
+            if (bookMode && bookNoRules == noRules) return;
             bookMode = true;
+            bookNoRules = noRules;
             refreshRulesForMode();
         }
     }
 
-    /** 退出听书模式，恢复用户三份规则的合并结果（同样只重建一次引擎）。 */
+    /** 退出听书模式，恢复用户规则的合并结果（同样只重建一次引擎）。 */
     public void exitBookMode() throws Exception {
         synchronized (synthLock) {
             if (!bookMode) return;
             bookMode = false;
+            bookNoRules = false;
             refreshRulesForMode();
         }
     }
@@ -133,13 +139,6 @@ public final class EngineController {
         }
     }
 
-    /** 听书合成：调用方在整段播放前 enterBookMode()、停止时 exitBookMode()。 */
-    public byte[] synthesizeForBook(String text, SoundProfile profile,
-                                    int ratePercent, int pitchPercent) throws Exception {
-        if (!bookMode) enterBookMode();
-        return synthesize(text, profile, ratePercent, pitchPercent);
-    }
-
     /**
      * 听书流式合成：引擎每产出一块 PCM 就经 sink.onPcm 转发（引擎回调线程，
      * 实现方须线程安全）。注音链路与 {@link #doSynthesize} 的 mtts 分支完全一致。
@@ -147,13 +146,13 @@ public final class EngineController {
      */
     public void synthesizeForBookStream(String text, SoundProfile profile,
                                         int ratePercent, int pitchPercent,
-                                        PcmSink sink) throws Exception {
+                                        boolean noRules, PcmSink sink) throws Exception {
         if (!Speakable.hasReadable(text)) {
             byte[] silence = Speakable.shortSilence();
             sink.onPcm(silence, silence.length);
             return;
         }
-        if (!bookMode) enterBookMode();
+        if (!bookMode || bookNoRules != noRules) enterBookMode(noRules);
         SoundProfile p = profile == null ? SoundProfiles.active(app) : profile;
         synchronized (synthLock) {
             String annotated = TextFrontend.annotate(app, text);
