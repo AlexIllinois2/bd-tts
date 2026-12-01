@@ -103,6 +103,9 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // 本地默认 debug 签名：与日常 debug 包同签名，可直接覆盖安装不丢数据。
+            // CI 提供 keystore 环境变量时切到 ciRelease（放在后面覆盖上面的默认值）。
+            signingConfig signingConfigs.debug
             def ksFile = System.getenv("ANDROID_KEYSTORE_FILE")
             if (ksFile != null && file(ksFile).exists()) {
                 signingConfig signingConfigs.ciRelease
