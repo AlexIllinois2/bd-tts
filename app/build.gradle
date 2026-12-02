@@ -1,6 +1,6 @@
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
+    // AGP 9 内置 Kotlin：不再应用 org.jetbrains.kotlin.android。
     id 'org.jetbrains.kotlin.plugin.compose'
     // 注音前端：app/src/main/python/ 里的 Python 代码 + 数据打进 APK，进程内跑。
     id 'com.chaquo.python'
@@ -46,8 +46,9 @@ android {
 
     sourceSets {
         main {
-            // Kotlin 插件默认就会带 src/main/kotlin，这里显式声明避免不同 AGP 版本行为差异。
-            java.srcDirs += 'src/main/kotlin'
+            // AGP 9 内置 Kotlin：额外 Kotlin 目录只能加到 AndroidSourceSet.kotlin，
+            // 加到 java.srcDirs 在内置 Kotlin 下不受支持。
+            kotlin.srcDirs += 'src/main/kotlin'
         }
     }
 
@@ -72,11 +73,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    kotlin {
-        compilerOptions {
-            jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
-        }
-    }
+    // AGP 9 内置 Kotlin 下 jvmTarget 默认跟随 compileOptions.targetCompatibility（VERSION_17），
+    // 无需再写 kotlin.compilerOptions.jvmTarget。
 
     // CI 用 debug key 签 release APK：签名与日常 debug 包一致，可直接覆盖安装。
     // keystore 经 GitHub secret（ANDROID_KEYSTORE_BASE64 = ~/.android/debug.keystore）
@@ -115,11 +113,11 @@ android {
 }
 
 // ---- 注音前端（../txt 移植，Chaquopy 内嵌 Python）----
-// version 必须与构建机的 buildPython 大小版本一致：distrobox dev 容器 python3 = 3.12.3，
-// Linux 上 Chaquopy 会自动找 python3.12 / python3（构建机需装 pip，构建时联网拉 PyPI 包）。
+// version 必须与构建机的 buildPython 大小版本一致：当前构建机 python3 = 3.13.12，
+// Linux 上 Chaquopy 会自动找 python3.13 / python3（构建机需装 pip，构建时联网拉 PyPI 包）。
 chaquopy {
     defaultConfig {
-        version = "3.12"
+        version = "3.13"
         pip {
             // pypinyin 0.55.0：纯 Python 包，PyPI 有 universal wheel，直接装入 APK。
             install("pypinyin==0.55.0")
