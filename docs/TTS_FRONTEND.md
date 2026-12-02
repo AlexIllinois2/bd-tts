@@ -10,7 +10,7 @@
 `large_pinyin_digits.tsv`，jieba 分词 + pypinyin + 41.3 万条大词表 +
 语境决策层 + 一/不/三声连读变调，是 27 轮人工校对沉淀出来的管线）。
 
-集成方式：**Chaquopy 17.2 内嵌 CPython 3.14**，源文件原封不动放进
+集成方式：**Chaquopy 17.2 内嵌 CPython 3.13**，源文件原封不动放进
 `app/src/main/python/`，零移植、零改写，发音行为与源项目完全一致：
 
 ```
@@ -58,8 +58,8 @@ Legado HTTP /tts        ─┼→ EngineController.doSynthesize ─┐
 ## 4）构建要求
 
 - `build.gradle`（根）声明 `com.chaquo.python` 17.2.0（官方兼容 AGP 7.3~9.5、
-  Python 3.10~3.14、minSdk 24+；本项目 AGP 8.13.2 / minSdk 26 / arm64-v8a 可用）。
-- `app/build.gradle`：`chaquopy { defaultConfig { version = "3.14"; pip {
+  Python 3.10~3.14、minSdk 24+；本项目 AGP 9.5.3 / minSdk 26 / arm64-v8a 可用）。
+- `app/build.gradle`：`chaquopy { defaultConfig { version = "3.13"; pip {
   install("pypinyin==0.55.0") } } }`。
 - **jieba 不走 pip**：Chaquopy 的 pip 只认 Android wheel，jieba 在 PyPI 只有
   sdist、chaquo.com 预编译索引也没有，会报
@@ -67,7 +67,7 @@ Legado HTTP /tts        ─┼→ EngineController.doSynthesize ─┐
   已 vendor 到 `src/main/python/jieba/`（0.42.1，纯 Python；裁掉 analyse/ 与
   lac_small/，42M → 19M）。注意 `prob_*.py` / `char_state_tab.py` 是非 Jython
   平台的真实数据源（模块顶层 import），不能删；升级 jieba 时对照上游手工同步。
-- 构建机 Python 大小版本必须等于 app 版本（本机 python3 = 3.14.7 ✓），且要有
+- 构建机 Python 大小版本必须等于 app 版本（当前构建机 python3 = 3.13.12 ✓），且要有
   pip；构建时联网从 PyPI 拉 pypinyin（纯 Python 包，universal wheel）。
 - 运行时无 setuptools / pkg_resources：jieba `_compat.py` 自带 ImportError
   兜底（`get_module_res` 退化为 `__file__` 相对寻址），已模拟验证全链路可用。

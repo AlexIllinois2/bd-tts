@@ -7,7 +7,7 @@
 
 > **交付状态（0.2.0）**：源码 + debug APK（`app/build/outputs/apk/debug/app-debug.apk`，
 > 另存 `dist/midu-tts-debug.apk`）。已在**本机 Linux 环境**用 JDK 17 (Temurin) /
-> SDK Platform 36 / NDK 29.0.13846066 / CMake 3.22.1 / Gradle 8.13 / AGP 8.13.2 /
+> SDK Platform 36 / NDK 29.0.13846066 / CMake 3.22.1 / Gradle 9.6.0 / AGP 9.5.3 /
 > Kotlin 2.3.10 实际编译通过。环境明细见 [§2 构建](#2构建)。
 >
 > 0.2.0 起把 **28 个发音可调能力做成数据驱动的预设**（Compose + Material 3 界面），并新增
@@ -56,7 +56,7 @@ SynthesisCallback.start(24000, PCM_16BIT, 1) → audioAvailable(...) → done()
 ```
 midu-tts/
 ├── app/
-│   ├── build.gradle                     # AGP 8.13.2 / Kotlin 2.3.10 / Compose M3 / minSdk26 / arm64-v8a
+│   ├── build.gradle                     # AGP 9.5.3 / Kotlin 2.3.10 / Compose M3 / minSdk26 / arm64-v8a
 │   └── src/main/
 │       ├── AndroidManifest.xml          # TTS_SERVICE + CONFIGURE/CHECK/INSTALL/GET_SAMPLE + ShizukuProvider + LegadoHttpService
 │       ├── aidl/.../IRemoteFileService.aidl
@@ -118,9 +118,9 @@ midu-tts/
 | Platform / Build-Tools | `android-36` / `36.0.0`（另装了 34 / 35 / 37.0、30.0.3 / 34 / 35） |
 | NDK | `29.0.13846066` (r29-beta3)。**`ndk/27.0.12077973` 只有 `.installer` 空壳，不能用** |
 | CMake | `3.22.1`（含 ninja） |
-| Gradle / AGP / Kotlin | 8.13 / 8.13.2 / 2.3.10 |
+| Gradle / AGP / Kotlin | 9.6.0 / 9.5.3 / 2.3.10（AGP 9 内置 Kotlin，不再用 kotlin-android 插件；9.5.x 是 Chaquopy 17.2 支持上限） |
 | Compose | BOM 2025.10.00 / material3 1.4.0 |
-| 注音前端构建依赖 | Chaquopy 17.2.0（app 内嵌 CPython 3.14）；**构建机需 Python 3.14 + pip**，首次构建联网拉 pypinyin；jieba 0.42.1 已 vendor 进 src/main/python/jieba/（Chaquopy pip 不支持 sdist） |
+| 注音前端构建依赖 | Chaquopy 17.2.0（app 内嵌 CPython 3.13）；**构建机需 Python 3.13 + pip**，大小版本必须与 app 一致，首次构建联网拉 pypinyin；jieba 0.42.1 已 vendor 进 src/main/python/jieba/（Chaquopy pip 不支持 sdist） |
 
 `gradlew` 是官方 LF 版且带执行位，`gradle-wrapper.jar` 随工程带好，可直接 `./gradlew`；
 仓库依赖优先走阿里云镜像 —— 本机 `maven.google.com` 直连超时，见 `settings.gradle`。
@@ -149,7 +149,7 @@ SDK 组件缺失时用本机 cmdline-tools 补装（版本要与上表一致）�
 ```
 
 > 构建时可能打印 `[CXX5304] This version only understands SDK XML versions up to 3 ...`：
-> 本机 cmdline-tools / platform-tools 比 AGP 8.13.2 新，SDK XML 已是 v4。只是兼容性提示，
+> 本机 cmdline-tools / platform-tools 比 AGP 9.5.3 新，SDK XML 已是 v4。只是兼容性提示，
 > CMake 与打包都正常，可忽略。
 
 `prepare_vendor.py` 会拒绝在 `MANIFEST.md5` 对不上的情况下同步 —— 保证进 APK 的
