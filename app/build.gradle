@@ -54,9 +54,10 @@ android {
 
     // 嫁接的 MultiTTS 运行时 dex 不压缩：DexClassLoader 需要能直接 mmap asset 释放出的
     // 原始 dex；压缩存储会让释放/校验退化成整文件解压且可能破坏 dex 对齐。
-    // 内置音色（ptl.dat / licbag）已移除，dat/idx/licbag 不再需要 noCompress 例外。
+    // patched speech_license.licbag 保持原样不压缩（仅 589 B，无体积代价）。
+    // 大件 ptl.dat / ptl.idx 已移除，不再需要它们的 noCompress 例外。
     androidResources {
-        noCompress 'dex'
+        noCompress 'licbag', 'dex'
     }
 
     // 必须由 PackageManager 把 .so 解压到 nativeLibraryDir：桥接层用绝对路径 dlopen。

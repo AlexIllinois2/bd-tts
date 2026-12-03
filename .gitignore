@@ -10,8 +10,9 @@ __pycache__/
 *.pyc
 
 # prepare_vendor.py 生成的厂商原件（不外传、不入库）
-# 内置音色资源已移除，不再需要 assets/midu 的忽略规则。
+# 大件音色已移除；patched speech_license.licbag 仅本机保留，不入库。
 app/src/main/jniLibs/arm64-v8a/*.so
+app/src/main/assets/midu/*
 # 嫁接的 MultiTTS 运行时 dex（从用户设备上的 MultiTTS APK 提取，仅本机构建，不入库）
 app/src/main/assets/mtts_runtime/*.dex
 
