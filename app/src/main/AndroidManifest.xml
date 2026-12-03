@@ -48,12 +48,6 @@
             </intent-filter>
         </activity>
 
-        <!-- 0.1.x 的 Java View 设置页，保留为「经典设置」入口（不再作为启动器）。 -->
-        <activity
-            android:name=".SettingsActivity"
-            android:exported="false"
-            android:label="@string/legacy_settings_label" />
-
         <activity
             android:name=".TtsIntents$Check"
             android:exported="true"

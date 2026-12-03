@@ -12,7 +12,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import com.bd.tts.SettingsActivity
 import com.bd.tts.engine.EngineController
 import com.bd.tts.rules.PronunciationEditor
 import com.bd.tts.rules.RuleFiles
@@ -347,8 +346,6 @@ object Actions {
             } catch (_: Exception) {}
         }
     }
-
-    fun openLegacy(c: Context) = c.startActivity(Intent(c, SettingsActivity::class.java))
 
     fun copy(c: Context, label: String, text: String): Boolean = try {
         val cm = c.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

@@ -52,18 +52,22 @@ android {
         }
     }
 
-    // 内置语音大件不压缩：BundledVoiceSource.fingerprint 用 AssetFileDescriptor 取长度，
-    // 压缩存储的 asset 没有 FD，会退化成整文件读一遍算长度（ptl.dat 20MB，太慢）。
     // 嫁接的 MultiTTS 运行时 dex 不压缩：DexClassLoader 需要能直接 mmap asset 释放出的
     // 原始 dex；压缩存储会让释放/校验退化成整文件解压且可能破坏 dex 对齐。
+    // 内置音色（ptl.dat / licbag）已移除，dat/idx/licbag 不再需要 noCompress 例外。
     androidResources {
-        noCompress 'dat', 'idx', 'licbag', 'dex'
+        noCompress 'dex'
     }
 
     // 必须由 PackageManager 把 .so 解压到 nativeLibraryDir：桥接层用绝对路径 dlopen。
     packagingOptions {
         jniLibs {
             // Groovy DSL 官方写法（Kotlin DSL 才用 `= true`）；AGP 8 也可用 `packaging {}`
+            useLegacyPackaging true
+        }
+        dex {
+            // 压缩 classes*.dex 减小 APK；代价是安装时需解压，首次启动略慢。
+            // 该设置只影响 APK，不影响 AAB（Google Play 会自行处理 dex 压缩）。
             useLegacyPackaging true
         }
     }
@@ -99,7 +103,7 @@ android {
             debuggable false
         }
         release {
-            minifyEnabled false
+            minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             // 本地默认 debug 签名：与日常 debug 包同签名，可直接覆盖安装不丢数据。
             // CI 提供 keystore 环境变量时切到 ciRelease（放在后面覆盖上面的默认值）。
@@ -155,8 +159,8 @@ dependencies {
     debugImplementation 'androidx.compose.ui:ui-tooling'
     implementation 'androidx.compose.foundation:foundation'
     // Compose 1.9 起图标不再由 material3 传递，必须显式引；BOM 管版本。
+    // 只用 core；app 实际用到的 5 个额外图标已 vendor 到 ui/icons/，不再拖进 1.1 万个图标类。
     implementation 'androidx.compose.material:material-icons-core'
-    implementation 'androidx.compose.material:material-icons-extended'
     // 显式钉 1.4.0：Expressive 组件（SegmentedButton / LoadingIndicator 等）在这一代落地。
     implementation 'androidx.compose.material3:material3:1.4.0'
     implementation 'androidx.activity:activity-compose:1.11.0'
