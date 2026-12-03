@@ -134,6 +134,10 @@ object Actions {
             RuleManager.generationAfterChange(c, true)
             EngineController.get(c).invalidate()
         }
+        // 引擎恒空规则、无需重建，但 merged 内容变化必须重新喂给内嵌 Python。
+        // 否则前端 _RULES 仍是上次装载的旧规则：用户在规则页改完规则，试听也不生效。
+        // （上游规则下载后由 RuleUpdateService 发广播走同一入口；手动改文件走这里。）
+        EngineController.get(c).refreshRules()
         r.summary()
     } catch (e: Exception) { "合并失败：${e.message}" }
 
