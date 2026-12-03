@@ -83,15 +83,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            SectionLabel("快捷设置")
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton("系统 TTS", Icons.Default.Settings,
-                    { Actions.openSystemTts(ctx) }, Modifier.fillMaxWidth())
-            }
-        }
-
-        item {
             SectionLabel("语音包")
             GroupCard {
                 // 只保留一个入口，点开弹窗再选 zip / 文件夹。
@@ -106,7 +97,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             SectionLabel("音色")
             GroupCard {
                 DropdownRow(Icons.Default.Settings, "当前音色",
-                    "语音包里的可用音色（已隐藏无声的 BV001）；切换后下次合成生效",
+                    "切换后下次合成生效",
                     voices, voice, onSelect = {
                         voice = it; prefs.voice(it); Actions.invalidate(ctx)
                         toast("音色=$it · 下次合成按新音色重启引擎")
@@ -119,6 +110,15 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                         }
                     }, Modifier.fillMaxWidth())
                 }
+            }
+        }
+
+        item {
+            SectionLabel("快捷设置")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("系统 TTS", Icons.Default.Settings,
+                    { Actions.openSystemTts(ctx) }, Modifier.fillMaxWidth())
             }
         }
 
