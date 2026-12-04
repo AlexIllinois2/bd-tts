@@ -35,5 +35,11 @@ vendor/
 # 本地参考素材（MultiTTS apk / 字节语音包 zip，仅用于本机提取内置资源）
 .tmp/
 
+# 注音前端运行时核心文件：从 git submodule txt-to-tts 构建前复制，不在此维护副本
+# （发音/词典只改 txt-to-tts，再 git submodule update --remote 更新本工程 gitlink）
+app/src/main/python/annotate_tts.py
+app/src/main/python/decide_pinyin.py
+app/src/main/python/large_pinyin_digits.tsv
+
 # 本机会话数据
 .workbuddy/

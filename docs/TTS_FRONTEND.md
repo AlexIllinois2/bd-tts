@@ -6,22 +6,30 @@
 
 ## 1）来源与搬运方式
 
-前端源项目在 `../txt`（`annotate_tts.py` + `decide_pinyin.py` +
-`large_pinyin_digits.tsv`，jieba 分词 + pypinyin + 41.3 万条大词表 +
-语境决策层 + 一/不/三声连读变调，是 27 轮人工校对沉淀出来的管线）。
+前端源项目 `txt-to-tts` 现作为**本仓库的 git submodule**（路径 `txt-to-tts/`，
+远程 `git@github.com:AlexIllinois2/txt-to-tts.git`；含 `annotate_tts.py` +
+`decide_pinyin.py` + `large_pinyin_digits.tsv`，jieba 分词 + pypinyin + 41.3 万条
+大词表 + 语境决策层 + 一/不/三声连读变调，27 轮人工校对沉淀出来的管线）。
+**发音/词典只改 submodule 项目，本工程不维护副本**。submodule 锁定 commit，
+可复现构建。首次拉取本工程需带 `--recursive`，或执行
+`git submodule update --init --recursive`。
 
-集成方式：**Chaquopy 17.2 内嵌 CPython 3.13**，源文件原封不动放进
-`app/src/main/python/`，零移植、零改写，发音行为与源项目完全一致：
+集成方式：**Chaquopy 17.2 内嵌 CPython 3.13**，`app/build.gradle` 的
+`syncFrontend` task 挂在 `preBuild`，构建前把 3 个核心文件从 submodule 原样复制进
+`app/src/main/python/`（零移植、零改写，发音行为与源项目完全一致），因此这 3 个
+副本不入库、由 `.gitignore` 排除：
 
 ```
-../txt/annotate_tts.py          → app/src/main/python/annotate_tts.py
-../txt/decide_pinyin.py         → app/src/main/python/decide_pinyin.py
-../txt/large_pinyin_digits.tsv  → app/src/main/python/large_pinyin_digits.tsv
-（新增）frontend_adapter.py      → 适配层：warmup / annotate / status
+txt-to-tts/annotate_tts.py          → app/src/main/python/annotate_tts.py
+txt-to-tts/decide_pinyin.py         → app/src/main/python/decide_pinyin.py
+txt-to-tts/large_pinyin_digits.tsv  → app/src/main/python/large_pinyin_digits.tsv
+（本工程）frontend_adapter.py        → 适配层：warmup / annotate / status
 ```
 
-源项目有修订后跑 `scripts/sync_frontend.sh`（默认同步 `../txt`，可传别的源目录）
-即可同步 + 冒烟。
+**改发音的标准流程**：在 `txt-to-tts/` 内改词典/规则 → 在 submodule 里
+commit + push → 回本工程执行 `git submodule update --remote txt-to-tts` 更新
+gitlink → 提交本工程。想即时验证可跑 `scripts/sync_frontend.sh`（从 submodule
+复制 + 冒烟），正常构建无需手动跑。
 
 ## 2）数据流与接入点
 

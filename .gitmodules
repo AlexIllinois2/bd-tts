@@ -1,0 +1,3 @@
+[submodule "txt-to-tts"]
+	path = txt-to-tts
+	url = git@github.com:AlexIllinois2/txt-to-tts.git

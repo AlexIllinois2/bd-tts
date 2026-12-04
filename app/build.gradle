@@ -6,6 +6,31 @@ plugins {
     id 'com.chaquo.python'
 }
 
+// ---- 注音前端单一真相源：git submodule txt-to-tts ----
+// 发音/词典调整只在 txt-to-tts 项目里改，本工程不维护副本。构建前把 3 个运行时
+// 核心文件从 submodule 复制进 app/src/main/python（Chaquopy 默认 Python 源目录）。
+// submodule 锁定 commit（.gitmodules + gitlink），改完拼音在 txt-to-tts 提交并 push，
+// 再到本工程执行 `git submodule update --remote txt-to-tts` 更新指针并提交。
+def frontendDir = "${rootDir}/txt-to-tts"
+def frontendFiles = ['annotate_tts.py', 'decide_pinyin.py', 'large_pinyin_digits.tsv']
+frontendFiles.each { f ->
+    if (!file("${frontendDir}/${f}").exists()) {
+        throw new GradleException("注音前端 submodule 缺失 ${f}：请先运行 git submodule update --init --recursive")
+    }
+}
+
+tasks.register('syncFrontend', Copy) {
+    description = '从 submodule txt-to-tts 复制运行时核心文件到 app/src/main/python'
+    from(frontendDir) {
+        include 'annotate_tts.py', 'decide_pinyin.py', 'large_pinyin_digits.tsv'
+    }
+    into "${projectDir}/src/main/python"
+}
+
+// preBuild 是 assemble/install/test 的统一前置，挂在这里保证所有构建路径都先同步；
+// 只按内容变化刷新，Copy 任务自带 up-to-date 检查。
+tasks.named('preBuild') { dependsOn 'syncFrontend' }
+
 android {
     namespace 'com.bd.tts'
     // Compose BOM 2025.10.00 / activity-compose 1.11.0 需要 36；本机 SDK 已装 android-36。
@@ -117,7 +142,7 @@ android {
     }
 }
 
-// ---- 注音前端（../txt 移植，Chaquopy 内嵌 Python）----
+// ---- 注音前端（git submodule txt-to-tts，Chaquopy 内嵌 Python）----
 // version 必须与构建机的 buildPython 大小版本一致：当前构建机 python3 = 3.13.12，
 // Linux 上 Chaquopy 会自动找 python3.13 / python3（构建机需装 pip，构建时联网拉 PyPI 包）。
 chaquopy {
