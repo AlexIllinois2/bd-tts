@@ -226,12 +226,13 @@ object Actions {
         ui { done(msg) }
     }
 
-    /** 外部编辑器保存后重新读取并合并；没变化也会重算一次，保证顺序/总开关一致。 */
-    fun reloadRuleFile(c: Context, id: String, done: (String) -> Unit) = bg {
+    /** 内置文本编辑器保存：写回规则文件并重新合并下发（替代外部编辑器回读）。 */
+    fun saveRuleFileText(c: Context, id: String, text: String, done: (String) -> Unit) = bg {
         val msg = try {
-            if (RuleFiles.find(c, id) == null) throw IllegalStateException("文件已不存在")
-            "已读取编辑结果 · ${applyRules(c)}"
-        } catch (e: Exception) { "读取失败：${e.message}" }
+            val s = RuleFiles.find(c, id) ?: throw IllegalStateException("文件已不存在")
+            RuleFiles.writeText(c, s, text)
+            "已保存并生效 · ${applyRules(c)}"
+        } catch (e: Exception) { "保存失败：${e.message}" }
         ui { done(msg) }
     }
 

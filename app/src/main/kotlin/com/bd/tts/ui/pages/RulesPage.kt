@@ -1,6 +1,5 @@
 package com.bd.tts.ui.pages
 
-import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -46,11 +45,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.FileProvider
 import com.bd.tts.rules.RuleFiles
 import com.bd.tts.ui.ActionButton
 import com.bd.tts.ui.Actions
@@ -82,7 +81,8 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
     var networkUrl by remember { mutableStateOf("") }
     var editChoiceId by remember { mutableStateOf<String?>(null) }
     var removeConfirmId by remember { mutableStateOf<String?>(null) }
-    var pendingEditorId by remember { mutableStateOf<String?>(null) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editText by remember { mutableStateOf("") }
     var formTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     fun refreshAll() {
@@ -104,26 +104,10 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
             }
         }
     }
-    val editorLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()) {
-        val id = pendingEditorId
-        pendingEditorId = null
-        if (id != null) Actions.reloadRuleFile(ctx, id) { msg -> toast(msg); refreshAll() }
-    }
 
     fun openTextEditor(id: String) {
-        val f = RuleFiles.fileById(ctx, id)
-        if (f == null) { toast("规则文件已不存在"); return }
-        try { f.parentFile?.mkdirs() } catch (_: Exception) {}
-        try {
-            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-            val intent = Intent(Intent.ACTION_EDIT).setDataAndType(uri, "text/plain")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            pendingEditorId = id
-            editorLauncher.launch(Intent.createChooser(intent, "选择文本编辑器"))
-        } catch (e: Exception) {
-            toast("打不开编辑器：${e.message}")
-        }
+        editText = RuleFiles.textById(ctx, id)
+        editingId = id
     }
 
     LazyColumn(
@@ -269,7 +253,7 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
             onDismissRequest = { editChoiceId = null },
             title = { Text("编辑「$name」") },
             text = {
-                Text("文本编辑：从系统选一个编辑器直接改这个文件；表单编辑：弹出发音页，按「应用」后追加到这个文件。网络规则只提供重新下载，不在这里编辑。")
+                Text("文本编辑：内置编辑器直接改正文，保存后立即生效；表单编辑：弹出发音页，按「应用」后追加到这个文件。网络规则只提供重新下载，不在这里编辑。")
             },
             confirmButton = {
                 TextButton(onClick = { editChoiceId = null; openTextEditor(choiceId) }) {
@@ -285,6 +269,30 @@ fun RulesPage(refresh: Int, toast: (String) -> Unit) {
                     TextButton(onClick = { editChoiceId = null }) { Text("取消") }
                 }
             }
+        )
+    }
+
+    val editing = editingId
+    if (editing != null) {
+        val name = entries.firstOrNull { it.id == editing }?.name ?: "规则文件"
+        AlertDialog(
+            onDismissRequest = { editingId = null },
+            title = { Text("文本编辑「$name」") },
+            text = {
+                OutlinedTextField(
+                    value = editText, onValueChange = { editText = it },
+                    modifier = Modifier.fillMaxWidth().height(380.dp),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val text = editText
+                    editingId = null
+                    Actions.saveRuleFileText(ctx, editing, text) { msg -> toast(msg); refreshAll() }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editingId = null }) { Text("取消") } }
         )
     }
 
