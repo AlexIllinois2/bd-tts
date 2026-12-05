@@ -30,7 +30,10 @@ import sys
 # 与 PinyinInline.java 的 TAG 正则逐字符一致（含两个捕获组：词 + 拼音列）。
 TAG = re.compile(r"\[\[([^|\[\]]{1,24})\|([^\[\]]{1,80})\]\]")
 _SYL = re.compile(r"^[a-züv]+[1-5]$")
-_ERHUA = re.compile(r"^([a-züv]+)r([1-5])$")
+# er 是独立韵母（耳 er3），不是"e + 儿化 r"。_ERHUA 会把 er3 误拆成 e+r+3 → e3，
+# 因此匹配时要求 r 前的 base 至少 2 个字母，排除单字母 e+er 结构；
+# 真正的儿化 pianr1 / huar2 / ger5 的 base（pian/hua/ge）都 >= 2 字母，不受影响。
+_ERHUA = re.compile(r"^([a-züv]{2,})r([1-5])$")
 _COND = re.compile(r"^(TEXT|WORD_INSIDE|PINYIN|POS)\((.*)\)$", re.S)
 
 _HEADERS = ("移除:", "新增:", "去重:", "分组:", "排序:", "表单定义:", "页面操作:")
