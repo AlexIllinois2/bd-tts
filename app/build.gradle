@@ -2,35 +2,13 @@ plugins {
     id 'com.android.application'
     // AGP 9 内置 Kotlin：不再应用 org.jetbrains.kotlin.android。
     id 'org.jetbrains.kotlin.plugin.compose'
-    // 注音前端：app/src/main/python/ 里的 Python 代码 + 数据打进 APK，进程内跑。
-    id 'com.chaquo.python'
 }
 
-// ---- 注音前端单一真相源：git submodule txt-to-tts ----
-// 发音/词典调整只在 txt-to-tts 项目里改，本工程不维护副本。构建前把运行时
-// Python 编排层文件从 submodule 复制进 app/src/main/python（Chaquopy 默认
-// Python 源目录）。自 2026-12 Rust 化：核心注音由 rs_engine/ 编译的
-// libtxttts.so 承担，Python 只打包 frontend_adapter（编排）/ frontend_rules
-// （增量规则层）/ tts_pipeline（txt 流水线工具）三个轻量文件——annotate_tts.py
-// / decide_pinyin.py / large_pinyin_digits.tsv 不再进 APK（大词表数据走
-// syncRustData 进 assets，由 Rust 装载）。
+// ---- 注音引擎单一真相源：git submodule txt-to-tts ----
+// 自 2026-12 全 Rust 化：注音 + 增量规则全部在 rs_engine/ 编译的 libtxttts.so 内
+// （Chaquopy / 内嵌 Python 已整体移除）。运行时数据由 syncRustData 复制进 assets，
+// 首次启动由 RustBridge 释放到 filesDir 后装载。
 def frontendDir = "${rootDir}/txt-to-tts"
-def frontendFiles = [
-    'frontend_adapter.py', 'frontend_rules.py', 'tts_pipeline.py'
-]
-frontendFiles.each { f ->
-    if (!file("${frontendDir}/${f}").exists()) {
-        throw new GradleException("注音前端 submodule 缺失 ${f}：请先运行 git submodule update --init --recursive")
-    }
-}
-
-tasks.register('syncFrontend', Copy) {
-    description = '从 submodule txt-to-tts 复制 Python 编排层文件到 app/src/main/python'
-    from(frontendDir) {
-        include frontendFiles
-    }
-    into "${projectDir}/src/main/python"
-}
 
 // Rust 引擎数据（约 24MB，dump_data.py 从 Python 管线最终状态导出的单一真相源）
 // 打进 APK assets，首次启动由 RustBridge 释放到 filesDir 再装载。
@@ -46,12 +24,10 @@ tasks.register('syncRustData', Copy) {
 
 // preBuild 是 assemble/install/test 的统一前置，挂在这里保证所有构建路径都先同步；
 // 只按内容变化刷新，Copy 任务自带 up-to-date 检查。
-tasks.named('preBuild') { dependsOn 'syncFrontend', 'syncRustData' }
+tasks.named('preBuild') { dependsOn 'syncRustData' }
 
-// Gradle 9 的隐式依赖校验：下游任务把这两个目录当输入，syncFrontend/syncRustData
-// 写它们，必须显式声明依赖，否则报 "implicit dependency"。
-tasks.matching { it.name.startsWith('merge') && it.name.endsWith('PythonSources') }
-     .configureEach { dependsOn 'syncFrontend' }
+// Gradle 9 的隐式依赖校验：下游任务把 assets 当输入，syncRustData
+// 写它，必须显式声明依赖，否则报 "implicit dependency"。
 tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
      .configureEach { dependsOn 'syncRustData' }
 
@@ -68,8 +44,8 @@ android {
         applicationId "com.bd.tts"
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName "1.1.0"
+        versionCode 5
+        versionName "1.2.0"
 
         // 本包只有 arm64-v8a 的厂商库闭包（见 README §0）。
         ndk { abiFilters 'arm64-v8a' }
@@ -161,20 +137,6 @@ android {
             if (ksFile != null && file(ksFile).exists()) {
                 signingConfig signingConfigs.ciRelease
             }
-        }
-    }
-}
-
-// ---- 注音前端（git submodule txt-to-tts）----
-// 自 2026-12 Rust 化：核心注音（jieba 分词 / pypinyin 词典 / 大词表）移入
-// libtxttts.so，Python 侧无第三方依赖——不再 pip install pypinyin，
-// vendor 的 jieba 目录也已移除。Chaquopy 保留原因：编排层 + 增量规则层
-// （外挂 py 规则需 Python exec）+ tts_pipeline 仍由 Python 承担。
-chaquopy {
-    defaultConfig {
-        version = "3.13"
-        pip {
-            // Rust 化后无 pip 依赖；此块保留以便未来需要时直接加 install("...")。
         }
     }
 }

@@ -26,7 +26,8 @@ import java.nio.charset.Charset
  * 拿回修正后的全文存成 .tts 再添加进书架即可播放。
  *
  * 文本注音能力（编码探测、流式行数统计、批量注音、空行/注释直通、进度累计、
- * 校对 prompt 文案）全部来自 submodule txt-to-tts 的 tts_pipeline.py；本类只做
+ * 校对 prompt 文案）在 TextFrontend（原 submodule tts_pipeline.py 的 Kotlin/Rust
+ * 化，2026-12 全 Rust 化后 Python 已移除）；本类只做
  * App 层的事：SAF 选文件、按批喂字节/文本、把进度映射到 StateFlow、MediaStore 落盘。
  *
  * 结构保持：一行进、一行出（.tts 一行 = 一次朗读单元，与 TtsBooks 约定一致）。
@@ -35,7 +36,7 @@ import java.nio.charset.Charset
  */
 object TtsAnnotator {
     private const val TAG = "TtsAnnotator"
-    /** 仅控制喂给流水线会话的 I/O 批大小；注音逻辑在 tts_pipeline.py。 */
+    /** 仅控制批大小；注音逻辑在 Rust 引擎（经 TextFrontend.Annotator）。 */
     private const val PUSH_BATCH_LINES = 64
     /** 注音前端冷启动预热较长（词典装载），等它就绪的耐心上限。 */
     private const val FRONTEND_TIMEOUT_MS = 300_000L
@@ -82,16 +83,15 @@ object TtsAnnotator {
             val charset = detectCharset(app, uri)
 
             // 1) 前端就绪：annotate() 返回 null 即未就绪，内部会自己触发预热。
-            update(State(running = true, phase = "等待注音前端就绪（首次约半分钟）"))
+            update(State(running = true, phase = "等待注音前端就绪（首次约 1 秒）"))
             waitFrontendReady(app)
 
-            // 2) 预扫总行数（进度分母），建立流水线会话。
+            // 2) 预扫总行数（进度分母），建立注音会话。
             val total = countLines(app, uri)
             val annotator = TextFrontend.newAnnotator(app, total)
-                ?: throw IllegalStateException("注音流水线会话创建失败")
             update(State(running = true, phase = "注音中", total = total))
 
-            // 3) 逐行写出 .tts；空行/注释直通、批量注音与进度累计均由流水线会话负责。
+            // 3) 逐行写出 .tts；空行/注释直通、逐行注音与进度累计由会话负责。
             // .tts 不是标准文本扩展名，MediaStore 会校验扩展名与 MIME 一致性，
             // 报 octet-stream 最稳（播放端只认字节流，不认 MIME）。
             createOutput(app, "$base.tts", "application/octet-stream").use { os ->
@@ -107,23 +107,15 @@ object TtsAnnotator {
                         fun flushBatch() {
                             if (batch.isEmpty()) return
                             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                            val joined = batch.joinToString("\n")
-                            val lines = try {
-                                val out = annotator.callAttr("push_lines", joined).toString()
-                                val split = out.split("\n")
-                                if (split.size == batch.size) split else batch
-                            } catch (t: Throwable) {
-                                Log.w(TAG, "批量注音失败，本批按原文保留：" + t.message)
-                                batch
-                            }
+                            val lines = annotator.pushLines(batch)
                             for (line in lines) {
                                 if (!first) w.write("\n")
                                 w.write(line)
                                 first = false
                             }
                             batch.clear()
-                            val doneNow = annotator.callAttr("done").toInt()
-                            update(State(running = true, phase = "注音中", done = doneNow, total = total))
+                            update(State(running = true, phase = "注音中",
+                                done = annotator.done, total = total))
                         }
                         while (true) {
                             var line = r.readLine() ?: break
@@ -139,15 +131,14 @@ object TtsAnnotator {
             }
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
 
-            // 4) 写出校对 prompt（文案来自 txt-to-tts/tts_pipeline.py）。
-            val doneAtPrompt = annotator.callAttr("done").toInt()
+            // 4) 写出校对 prompt。
+            val doneAtPrompt = annotator.done
             update(State(running = true, phase = "写出校对 prompt", done = doneAtPrompt, total = total))
             createOutput(app, "$base-prompt.md", "text/markdown").use { os ->
-                os.write((TextFrontend.fixPrompt(app) ?: "").toByteArray(Charsets.UTF_8))
+                os.write(TextFrontend.fixPrompt().toByteArray(Charsets.UTF_8))
             }
 
-            val finalDone = annotator.callAttr("done").toInt()
-            update(State(running = false, done = finalDone, total = total,
+            update(State(running = false, done = annotator.done, total = total,
                 message = "已生成 Download/$base.tts 与 $base-prompt.md，" +
                         "两个文件一起交给 agent 校对后再添加进书架"))
         } catch (_: InterruptedException) {
@@ -174,7 +165,7 @@ object TtsAnnotator {
 
     /**
      * 输入编码探测（输出恒为 UTF-8，探测只决定怎么读）。
-     * 判定算法来自 txt-to-tts/tts_pipeline.py，App 只负责采样与 Charset 映射。
+     * 判定算法在 TextFrontend.detectCharset（原 tts_pipeline.py 移植）。
      */
     private fun detectCharset(app: Context, uri: Uri): Charset {
         val buf = ByteArray(64 * 1024)
@@ -191,7 +182,7 @@ object TtsAnnotator {
             Log.w(TAG, "编码探测读取失败，按 UTF-8 兜底：${t.message}")
             return Charsets.UTF_8
         }
-        val name = TextFrontend.detectCharset(app, buf.copyOf(n)) ?: return Charsets.UTF_8
+        val name = TextFrontend.detectCharset(buf.copyOf(n))
         return try {
             val cs = Charset.forName(name)
             if (cs != Charsets.UTF_8 && cs != Charsets.UTF_16LE && cs != Charsets.UTF_16BE)
@@ -204,21 +195,21 @@ object TtsAnnotator {
     }
 
     /**
-     * 数总行数（进度分母）。算法来自 txt-to-tts/tts_pipeline.py：
-     * 流式喂字节块，UTF-16 的 0x0A 码元同样按字节统计，与逐行解码结果一致。
+     * 数总行数（进度分母）。流式喂字节块，UTF-16 的 0x0A 码元同样按字节统计，
+     * 与逐行解码结果一致（算法与原 tts_pipeline.LineCounter 一致）。
      */
     private fun countLines(app: Context, uri: Uri): Int {
-        val counter = TextFrontend.newLineCounter(app) ?: return -1
         return try {
+            val counter = TextFrontend.LineCounter()
             app.contentResolver.openInputStream(uri)?.use { input ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val read = input.read(buf)
                     if (read <= 0) break
-                    counter.callAttr("feed", buf.copyOf(read))
+                    counter.feed(buf.copyOf(read))
                 }
-                counter.callAttr("finish").toInt()
-            } ?: -1
+            } ?: return -1
+            counter.finish()
         } catch (t: Throwable) {
             Log.w(TAG, "数行数失败（进度分母未知）：${t.message}")
             -1

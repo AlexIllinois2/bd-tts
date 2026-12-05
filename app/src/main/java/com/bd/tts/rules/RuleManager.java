@@ -114,7 +114,7 @@ public final class RuleManager {
     /**
      * 规则合并与生效（2026-11-22 起语义变更；2026-12-05 收敛为单一出处）：
      *  - {@link #mergedFile}：用户自定义规则的合并结果，**只作为注音前端的增量规则输入**
-     *    （TextFrontend.setRules 下发给内嵌 Python，frontend_rules.py 在注音输出上覆写，
+     *    （TextFrontend.setRules 下发给 Rust 引擎增量规则层，用户自定义 = 最高优先级）；
      *    用户自定义 = 最高优先级）；远程(midu_unified_rule)与 vendor 层已舍弃——
      *    读音唯一出处是内嵌注音引擎(txt-to-tts)；
      *  - 引擎真正读的规则路径（进程内资源根）：恒写「无规则」内容——发音已由前端
@@ -187,8 +187,9 @@ public final class RuleManager {
         return new Report(r, NO_RULES_SHA, changed, engine.getAbsolutePath(), disabled, sourceCount);
     }
 
-    /** 名字以 .py 结尾（不分大小写）的规则来源 = 外挂 py 规则：不进文本合并，
-     *  物化后由内嵌 Python exec（frontend_rules.load_extra_py），最高权重。 */
+    /** 名字以 .py 结尾（不分大小写）的规则来源 = 外挂规则：不进文本合并，
+     *  物化后由 TextFrontend 抽取 LINES 文本传给 Rust 增量规则层，最高权重
+     *  （override 钩子自全 Rust 化起不再支持，检测到即跳过）。 */
     private static boolean isPySource(RuleFiles.Source s) {
         String n = s.getName();
         return n != null && n.toLowerCase(java.util.Locale.ROOT).endsWith(".py");

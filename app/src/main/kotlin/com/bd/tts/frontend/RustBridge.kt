@@ -16,9 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 由 syncRustData 从 submodule rs_engine/data/ 复制），首次启动释放到
  * filesDir/tts_data/ 后由 native 装载（约 1 秒，取代原 Python 预热 30s）。
  *
- * 对 Python 侧（frontend_adapter.py）的契约：本类方法均为 @JvmStatic，
- * Python 用 `jclass("com.bd.tts.frontend.RustBridge").annotateLine(seg)`
- * 直接静态调用（无需 INSTANCE 字段）。
+ * 本类方法均为 @JvmStatic，是 Rust 引擎对 Kotlin 的唯一入口：nativeInit /
+ * nativeAnnotateLine（完整编排：SSML 放行 / TAG 保护 / 逐段注音 + 增量规则）/
+ * nativeSetRules / nativeSegment。
  *
  * 失败语义：未就绪 / 数据缺失 / native 报错 → annotateLine 返回 null，
  * 调用方按原文朗读兜底（与原 Python 前端的 None 约定一致）。
@@ -58,7 +58,12 @@ object RustBridge {
         return ok
     }
 
-    /** 核心注音；null = 未就绪/出错，调用方按原文兜底。 */
+    /** 引擎就绪状态（TextFrontend 判断是否需要预热）。 */
+    @JvmStatic
+    fun isReady(): Boolean = inited.get()
+
+    /** 核心注音（Rust annotate_full：SSML 放行 / TAG 保护 / 逐段注音 + 增量规则）；
+     *  null = 未就绪/出错，调用方按原文兜底。 */
     @JvmStatic
     fun annotateLine(text: String): String? = if (!inited.get()) null else try {
         nativeAnnotateLine(text)
@@ -66,6 +71,20 @@ object RustBridge {
         Log.w(TAG, "annotateLine 异常：" + t.message)
         null
     }
+
+    /**
+     * 装载增量规则（merged = merged_unified_rule 文本，null=清空；
+     * extra = 外挂 LINES 文本，最高权重，null=清空外挂层）。
+     * 返回规则概况（诊断页），失败/未就绪返回 null。
+     */
+    @JvmStatic
+    fun setRules(mergedText: String?, extraLinesText: String?): String? =
+        if (!inited.get()) null else try {
+            nativeSetRules(mergedText, extraLinesText)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setRules 异常：" + t.message)
+            null
+        }
 
     /**
      * jieba 分词（frontend_rules.py 的 WORD_INSIDE 条件用）。
@@ -113,5 +132,6 @@ object RustBridge {
     // native 入口：object 的 external 方法是类 RustBridge 的实例方法（jobject）。
     private external fun nativeInit(dataDir: String): Boolean
     private external fun nativeAnnotateLine(text: String): String?
+    private external fun nativeSetRules(merged: String?, extra: String?): String?
     private external fun nativeSegment(text: String): Array<String>?
 }

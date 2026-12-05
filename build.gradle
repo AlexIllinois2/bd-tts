@@ -5,7 +5,4 @@ plugins {
     // AGP 9 内置 Kotlin，kotlin-android 插件已移除；Compose 编译器插件保留，
     // 同时借此把 KGP 钉在 2.3.10（AGP 9.5 要求 KGP >= 2.2.10，默认 2.2.10）。
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.10' apply false
-    // 注音前端（git submodule txt-to-tts）：内嵌 CPython 跑 jieba/pypinyin 注音管线。
-    // 17.2 官方兼容 AGP 7.3~9.5、Python 3.10~3.14、minSdk 24+。
-    id 'com.chaquo.python' version '17.2.0' apply false
 }
