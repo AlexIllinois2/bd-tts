@@ -7,13 +7,15 @@ plugins {
 }
 
 // ---- 注音前端单一真相源：git submodule txt-to-tts ----
-// 发音/词典调整只在 txt-to-tts 项目里改，本工程不维护副本。构建前把 3 个运行时
-// 核心文件从 submodule 复制进 app/src/main/python（Chaquopy 默认 Python 源目录）。
-// submodule 锁定 commit（.gitmodules + gitlink），改完拼音在 txt-to-tts 提交并 push，
-// 再到本工程执行 `git submodule update --remote txt-to-tts` 更新指针并提交。
+// 发音/词典调整只在 txt-to-tts 项目里改，本工程不维护副本。构建前把运行时
+// Python 编排层文件从 submodule 复制进 app/src/main/python（Chaquopy 默认
+// Python 源目录）。自 2026-12 Rust 化：核心注音由 rs_engine/ 编译的
+// libtxttts.so 承担，Python 只打包 frontend_adapter（编排）/ frontend_rules
+// （增量规则层）/ tts_pipeline（txt 流水线工具）三个轻量文件——annotate_tts.py
+// / decide_pinyin.py / large_pinyin_digits.tsv 不再进 APK（大词表数据走
+// syncRustData 进 assets，由 Rust 装载）。
 def frontendDir = "${rootDir}/txt-to-tts"
 def frontendFiles = [
-    'annotate_tts.py', 'decide_pinyin.py', 'large_pinyin_digits.tsv',
     'frontend_adapter.py', 'frontend_rules.py', 'tts_pipeline.py'
 ]
 frontendFiles.each { f ->
@@ -23,21 +25,35 @@ frontendFiles.each { f ->
 }
 
 tasks.register('syncFrontend', Copy) {
-    description = '从 submodule txt-to-tts 复制运行时核心文件到 app/src/main/python'
+    description = '从 submodule txt-to-tts 复制 Python 编排层文件到 app/src/main/python'
     from(frontendDir) {
         include frontendFiles
     }
     into "${projectDir}/src/main/python"
 }
 
+// Rust 引擎数据（约 24MB，dump_data.py 从 Python 管线最终状态导出的单一真相源）
+// 打进 APK assets，首次启动由 RustBridge 释放到 filesDir 再装载。
+def rustDataDir = "${frontendDir}/rs_engine/data"
+tasks.register('syncRustData', Copy) {
+    description = '从 submodule txt-to-tts 复制 Rust 引擎数据文件到 app/src/main/assets/tts_data'
+    from(rustDataDir) {
+        include 'phrases.tsv', 'singles.tsv', 'freq.tsv', 'tags.tsv',
+                'hmm.json', 'posseg.json', 'novel_keys.txt', 'chu_blocks.txt', 'erhua.json'
+    }
+    into "${projectDir}/src/main/assets/tts_data"
+}
+
 // preBuild 是 assemble/install/test 的统一前置，挂在这里保证所有构建路径都先同步；
 // 只按内容变化刷新，Copy 任务自带 up-to-date 检查。
-tasks.named('preBuild') { dependsOn 'syncFrontend' }
+tasks.named('preBuild') { dependsOn 'syncFrontend', 'syncRustData' }
 
-// Gradle 9 的隐式依赖校验：Chaquopy 的 merge*PythonSources 把 app/src/main/python 当输入，
-// 而 syncFrontend 写这个目录，必须显式声明依赖，否则报 "implicit dependency"。
+// Gradle 9 的隐式依赖校验：下游任务把这两个目录当输入，syncFrontend/syncRustData
+// 写它们，必须显式声明依赖，否则报 "implicit dependency"。
 tasks.matching { it.name.startsWith('merge') && it.name.endsWith('PythonSources') }
      .configureEach { dependsOn 'syncFrontend' }
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
+     .configureEach { dependsOn 'syncRustData' }
 
 android {
     namespace 'com.bd.tts'
@@ -149,23 +165,16 @@ android {
     }
 }
 
-// ---- 注音前端（git submodule txt-to-tts，Chaquopy 内嵌 Python）----
-// version 必须与构建机的 buildPython 大小版本一致：当前构建机 python3 = 3.13.12，
-// Linux 上 Chaquopy 会自动找 python3.13 / python3（构建机需装 pip，构建时联网拉 PyPI 包）。
+// ---- 注音前端（git submodule txt-to-tts）----
+// 自 2026-12 Rust 化：核心注音（jieba 分词 / pypinyin 词典 / 大词表）移入
+// libtxttts.so，Python 侧无第三方依赖——不再 pip install pypinyin，
+// vendor 的 jieba 目录也已移除。Chaquopy 保留原因：编排层 + 增量规则层
+// （外挂 py 规则需 Python exec）+ tts_pipeline 仍由 Python 承担。
 chaquopy {
     defaultConfig {
         version = "3.13"
         pip {
-            // pypinyin 0.55.0：纯 Python 包，PyPI 有 universal wheel，直接装入 APK。
-            install("pypinyin==0.55.0")
-            // jieba 不走 pip：PyPI 只有 sdist、chaquo.com 索引也没有（Chaquopy 只认
-            // Android wheel），交叉装包会报 "No matching distribution found"。
-            // 已 vendor 到 src/main/python/jieba/（0.42.1，纯 Python）。裁掉了
-            // analyse/（关键词提取）与 lac_small/（paddle 模型，13M）等无关部分，
-            // 保留分词 + posseg 词性标注所需的 dict.txt / finalseg / posseg
-            // （42M → 19M）。注意 prob_*.py / char_state_tab.py 是非 Jython 平台
-            // 的真实数据源（模块顶层 import），不能当兜底删掉。升级 jieba 时
-            // 对照 https://github.com/fxsjy/jieba 手工同步本目录。
+            // Rust 化后无 pip 依赖；此块保留以便未来需要时直接加 install("...")。
         }
     }
 }

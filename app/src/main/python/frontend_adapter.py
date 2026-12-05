@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""TTS 前端适配层（Chaquopy 内嵌 Python，供 Kotlin TextFrontend 调用）。
+"""TTS 前端适配层（bd-tts 内嵌，Kotlin TextFrontend 的 Python 编排层）。
 
-职责：把任何进引擎的文本统一变成「全注音文本」（[[字词|pin1 yin2 ...]]），
-发音质量与 ../txt 的 annotate_tts.py 管线完全一致（jieba + pypinyin +
-41.3 万条大词表 + 语境决策层 + 一/不/三声连读变调）。
+职责：把任何进引擎的文本统一变成「全注音文本」（[[字词|pin1 yin2 ...]]）。
+核心注音自 2026-12 起由 Rust 引擎（rs_engine/，与 Python 版 annotate_tts.py
+输出逐字节一致）承担：本层只做编排（SSML 放行 / 标记保护 / 汉字探测）、
+经 Chaquopy Java 互操作调 RustBridge，并套增量规则层（frontend_rules.py）。
+桌面直跑（无 Android Java）时回退本地 Python 管线 annotate_tts.py。
 
 输入处理约定（与引擎消费端 PinyinInline 的语法保持一致）：
   - 裸汉字 run            → 过 annotate_tts 管线注音
@@ -18,7 +20,6 @@
 import os
 import re
 import sys
-import tempfile
 import threading
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,29 +38,16 @@ _failed = ""          # 非空表示预热失败（含异常摘要），annotate
 _rules_fp = None      # (mtime_ns, size) 指纹：文件没变就不重复解析
 
 
-def _pick_tmpdir():
-    """jieba 首次初始化要写 cache 文件：Android 的 /tmp、/data/local/tmp 都不可写，
-    按可写性选目录（Chaquopy 的 HOME=应用 files 目录，一定可写）。"""
-    for cand in (os.environ.get("TMPDIR"), os.environ.get("HOME"), os.getcwd()):
-        if cand and os.path.isdir(cand) and os.access(cand, os.W_OK):
-            return cand
-    return tempfile.gettempdir()
-
-
 def warmup():
-    """后台预热：设好临时目录 → jieba 装词典 → import annotate_tts（触发
-    41.3 万条大词表 + 语境规则装载）。完成前 annotate() 一直返回 None。
-    失败会置 _failed 并停止重试（由 Kotlin 侧控制是否重启进程重试）。"""
+    """后台预热。核心注音已由 Rust 引擎承担（Kotlin 侧在调本方法前完成
+    RustBridge 初始化与数据装载，约 1 秒）；Python 侧只做轻量规则模块装载。
+    完成前 annotate() 一直返回 None。失败会置 _failed 并停止重试。"""
     global _ready, _failed
     with _lock:
         if _ready or _failed:
             return
         try:
-            tempfile.tempdir = _pick_tmpdir()
-            import jieba
-            jieba.setLogLevel(60)          # ERROR 以上：别刷屏 logcat
-            jieba.initialize()             # 最慢一步：349k 词条 + cache 加载
-            import annotate_tts            # noqa: F401  大词表 / 语境规则随 import 装载
+            import frontend_rules  # noqa: F401
             _ready = True
         except Exception as exc:
             _failed = "%s: %s" % (type(exc).__name__, exc)
@@ -140,9 +128,17 @@ def _han_outside_tags(text):
 
 
 def _annotate_segment(seg):
-    """一段裸文本：先注音，再套 unified_rule 增量规则（不直接进引擎的那份）。"""
-    import annotate_tts
-    out = annotate_tts.annotate_line(seg)
+    """一段裸文本：先注音，再套 unified_rule 增量规则（不直接进引擎的那份）。
+
+    注音主路径是 Rust 引擎（RustBridge 经 Chaquopy 的 Java 互操作调用，见
+    rs_engine/）：Python 只做编排与规则层，不再常驻 jieba / pypinyin /
+    41.3 万词表（内存 450MB → <100MB，预热 30s → <1s）。
+    桥不可用（桌面直跑 / Rust 未就绪）回退本地 Python 管线——桌面场景
+    annotate_tts 就在同目录，行为与 Rust 版逐字节一致。"""
+    out = _rust_annotate(seg)
+    if out is None:
+        import annotate_tts
+        out = annotate_tts.annotate_line(seg)
     if _rules_fp is not None:
         try:
             import frontend_rules
@@ -152,6 +148,27 @@ def _annotate_segment(seg):
             traceback.print_exc()
             sys.stderr.write("frontend rules apply failed: %s\n" % exc)
     return out
+
+
+_RUST = None     # 缓存 Rust 桥（jclass 代理）；False 表示探测失败（桌面环境）
+
+
+def _rust_annotate(seg):
+    """Android 主路径：经 Chaquopy Java 互操作调 RustBridge.annotateLine。
+    返回 None 表示桥不可用（桌面 / 类缺失 / native 返回 null），调用方回退。"""
+    global _RUST
+    if _RUST is None:
+        try:
+            from java import jclass
+            _RUST = jclass("com.bd.tts.frontend.RustBridge")
+        except Exception:
+            _RUST = False
+    if _RUST is False:
+        return None
+    try:
+        return _RUST.annotateLine(seg)
+    except Exception:
+        return None
 
 
 def annotate(text):
@@ -170,7 +187,6 @@ def annotate(text):
         try:
             if not _han_outside_tags(text):
                 return text            # 已全注音 / 纯英文数字：直通
-            import annotate_tts
             out = []
             pos = 0
             for m in _TAG.finditer(text):

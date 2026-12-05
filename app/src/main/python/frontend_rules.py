@@ -224,21 +224,52 @@ def _context_ok(rule, raw):
 
 def _han_run_at(raw, idx):
     """idx 所在的连续汉字 run：(run 文本, run 内偏移)；非汉字返回 (None, 0)。"""
-    from annotate_tts import HAN
-    for m in HAN.finditer(raw):
+    for m in _HAN_RUN.finditer(raw):
         if m.start() <= idx < m.end():
             return m.group(0), idx - m.start()
     return None, 0
 
 
+_HAN_RUN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")  # = annotate_tts.HAN
+
+_JAVA_BRIDGE = None    # Rust 桥（Chaquopy jclass 代理）；None = 未探测/桌面
+_JAVA_TRIED = False
+
+
+def _segment(run):
+    """分词：Android 经 Chaquopy 互操作用 Rust 引擎（与 jieba 0.42 的
+    get_DAG + HMM 输出逐字节对齐，见 rs_engine/）；桌面回退本地 jieba。
+    失败返回 None → 该条 WORD_INSIDE 条件按不生效处理（不抛）。"""
+    global _JAVA_TRIED, _JAVA_BRIDGE
+    if not _JAVA_TRIED:
+        _JAVA_TRIED = True
+        try:
+            from java import jclass
+            _JAVA_BRIDGE = jclass("com.bd.tts.frontend.RustBridge")
+        except Exception:
+            _JAVA_BRIDGE = None
+    if _JAVA_BRIDGE is not None:
+        try:
+            return list(_JAVA_BRIDGE.segment(run))
+        except Exception:
+            return None
+    try:
+        import jieba
+        return jieba.lcut(run)
+    except Exception:
+        return None
+
+
 def _word_flag(raw, idx, val):
     """WORD_INSIDE(n)：目标首字在其 jieba 词内的位置标志（jieba 近似）。"""
-    import jieba
     run, off = _han_run_at(raw, idx)
     if run is None:
         return False
+    words = _segment(run)
+    if words is None:
+        return False
     p = 0
-    for w in jieba.lcut(run):
+    for w in words:
         n = len(w)
         if p <= off < p + n:
             if val == 0:

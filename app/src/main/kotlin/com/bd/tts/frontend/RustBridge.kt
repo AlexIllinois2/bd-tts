@@ -1,0 +1,117 @@
+package com.bd.tts.frontend
+
+import android.content.Context
+import android.util.Log
+import com.bd.tts.BuildConfig
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Rust 注音引擎桥（自 2026-12 起接管核心注音，取代内嵌 Python 的
+ * jieba + pypinyin + 41.3 万词表管线；Python 只保留编排与规则层）。
+ *
+ * 原生库：libtxttts.so（由 txt-to-tts submodule 的 rs_engine/ 交叉编译，
+ * `cargo build --release --target aarch64-linux-android`，产物放
+ * src/main/jniLibs/arm64-v8a/）。数据文件：APK assets/tts_data/（约 24MB，
+ * 由 syncRustData 从 submodule rs_engine/data/ 复制），首次启动释放到
+ * filesDir/tts_data/ 后由 native 装载（约 1 秒，取代原 Python 预热 30s）。
+ *
+ * 对 Python 侧（frontend_adapter.py）的契约：本类方法均为 @JvmStatic，
+ * Python 用 `jclass("com.bd.tts.frontend.RustBridge").annotateLine(seg)`
+ * 直接静态调用（无需 INSTANCE 字段）。
+ *
+ * 失败语义：未就绪 / 数据缺失 / native 报错 → annotateLine 返回 null，
+ * 调用方按原文朗读兜底（与原 Python 前端的 None 约定一致）。
+ */
+object RustBridge {
+    private const val TAG = "RustBridge"
+
+    /** APK assets/tts_data/ 与 rs_engine/data/ 对齐的文件清单（同步改）。 */
+    private val DATA_FILES = listOf(
+        "phrases.tsv", "singles.tsv", "freq.tsv", "tags.tsv",
+        "hmm.json", "posseg.json", "novel_keys.txt", "chu_blocks.txt", "erhua.json"
+    )
+
+    private val inited = AtomicBoolean(false)
+
+    init {
+        System.loadLibrary("txttts")
+    }
+
+    /**
+     * 释放数据文件（首次/版本变化时）→ 装载词典。幂等；失败返回 false，
+     * 之后 annotateLine 恒为 null（原文兜底），不影响引擎可用性。
+     */
+    @JvmStatic
+    fun ensureInit(context: Context): Boolean {
+        if (inited.get()) return true
+        val dir = materializeData(context) ?: return false
+        val ok = try {
+            nativeInit(dir.absolutePath)
+        } catch (t: Throwable) {
+            Log.w(TAG, "nativeInit 异常：" + t.message)
+            false
+        }
+        inited.set(ok)
+        Log.i(TAG, if (ok) "Rust 注音引擎就绪（数据目录 $dir）"
+                   else "Rust 引擎数据装载失败，注音按原文兜底")
+        return ok
+    }
+
+    /** 核心注音；null = 未就绪/出错，调用方按原文兜底。 */
+    @JvmStatic
+    fun annotateLine(text: String): String? = if (!inited.get()) null else try {
+        nativeAnnotateLine(text)
+    } catch (t: Throwable) {
+        Log.w(TAG, "annotateLine 异常：" + t.message)
+        null
+    }
+
+    /**
+     * jieba 分词（frontend_rules.py 的 WORD_INSIDE 条件用）。
+     * Python 侧经 Chaquopy 互操作调用；null = 未就绪/出错，调用方放弃该条件。
+     */
+    @JvmStatic
+    fun segment(text: String): Array<String>? = if (!inited.get()) null else try {
+        nativeSegment(text)
+    } catch (t: Throwable) {
+        Log.w(TAG, "segment 异常：" + t.message)
+        null
+    }
+
+    /** 引擎状态（诊断页）。 */
+    @JvmStatic
+    fun describe(): String =
+        if (!inited.get()) "Rust 未就绪" else "Rust 引擎 · 数据已装载"
+
+    /**
+     * assets/tts_data/ → filesDir/tts_data/。以 versionCode 作盖章：App 升级
+     * （引擎数据随之更新）后整体重释放；同时逐文件校验存在性防半删状态。
+     */
+    private fun materializeData(context: Context): File? = try {
+        val outDir = File(context.filesDir, "tts_data")
+        val stamp = File(outDir, ".stamp")
+        val mark = BuildConfig.VERSION_CODE.toString()
+        val complete = DATA_FILES.all { File(outDir, it).isFile }
+        if (!stamp.exists() || stamp.readText().trim() != mark || !complete) {
+            outDir.mkdirs()
+            for (name in DATA_FILES) {
+                context.assets.open("tts_data/$name").use { input ->
+                    File(outDir, name).outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+            stamp.writeText(mark)
+        }
+        outDir
+    } catch (t: Throwable) {
+        Log.w(TAG, "tts_data 释放失败：" + t.message)
+        null
+    }
+
+    // native 入口：object 的 external 方法是类 RustBridge 的实例方法（jobject）。
+    private external fun nativeInit(dataDir: String): Boolean
+    private external fun nativeAnnotateLine(text: String): String?
+    private external fun nativeSegment(text: String): Array<String>?
+}

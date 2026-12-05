@@ -12,11 +12,15 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.jvm.JvmStatic
 
 /**
- * 注音前端（源码来自 git submodule txt-to-tts）：所有要进引擎的文本先经内嵌 Python
- * 前端（jieba + pypinyin + 41.3 万条大词表 + 语境决策层 + 一/不/三声变调）处理成
- * [[字词|pin1 yin2]] 全注音文本，再交给 PinyinInline 转 SSML 合成。
- * txt→tts 的编码探测、流式行数、批量注音会话、进度与校对 prompt 也由同一 submodule
- * 的 tts_pipeline.py 提供，本对象只做 Kotlin ↔ Python 桥接。
+ * 注音前端（源码来自 git submodule txt-to-tts）：所有要进引擎的文本先经注音
+ * 前端处理成 [[字词|pin1 yin2]] 全注音文本，再交给 PinyinInline 转 SSML 合成。
+ * 架构（2026-12 Rust 化后）：Rust 引擎（libtxttts.so，jieba + pypinyin +
+ * 41.3 万词表 + 语境决策层 + 变调）承担核心注音；内嵌 Python 只做编排
+ * （SSML 放行 / 标记保护 / 汉字探测）与增量规则层（merged + 外挂 py），
+ * 经 Chaquopy Java 互操作回调 [RustBridge]。预热从 ~30s 降到 ~1s，
+ * 常驻内存从 ~450MB 降到 ~100MB 以内。
+ * txt→tts 的编码探测、流式行数、批量注音会话、进度与校对 prompt 由同一
+ * submodule 的 tts_pipeline.py 提供。
  *
  * 语义（frontend_adapter.py）：
  *   - 裸汉字 run            → 全注音
@@ -24,9 +28,9 @@ import kotlin.jvm.JvmStatic
  *   - SSML（<speak>/<phoneme>）→ 原样放行
  *   - 未就绪 / 失败 / 出错   → 本方法返回 null，调用方按原文朗读兜底
  *
- * 生命周期：EngineController 构造时 warmup（后台线程启动解释器 + 装词典，
- * 首次最慢的一步是 jieba 349k 词条加载，期间所有句子按原文合成，不影响可用性）。
- * Python 只在本进程内启动一次；GIL + 适配层锁保证串行，与引擎的串行合成模型一致。
+ * 生命周期：EngineController 构造时 warmup（后台线程先 RustBridge 装数据
+ * 再起 Python，期间所有句子按原文合成，不影响可用性）。
+ * GIL + 适配层锁保证 Python 侧串行，Rust 侧 Data 不可变线程安全。
  */
 object TextFrontend {
     private const val TAG = "TextFrontend"
@@ -43,8 +47,11 @@ object TextFrontend {
     private val rulesExtraPath = AtomicReference<String?>(null)
 
     /**
-     * 后台预热（幂等、可重试）：启动 CPython → import 词典 → 标记就绪。
-     * onReady 在 Python 就绪后回调（EngineController 借此第一时间下发增量规则）。
+     * 后台预热（幂等、可重试）：Rust 引擎装载词典 → 启动 Python（编排+规则层）。
+     * onReady 在就绪后回调（EngineController 借此第一时间下发增量规则）。
+     * 自 2026-12 起核心注音由 Rust 承担（数据释放+装载约 1 秒），Python 不再
+     * 装 jieba / 大词表；Rust 失败时 Python 侧 annotate 会走 None → 原文兜底，
+     * 规则层照常可用。
      */
     @JvmStatic
     fun warmup(context: Context, onReady: Runnable? = null) {
@@ -53,6 +60,7 @@ object TextFrontend {
         if (attempts.get() >= MAX_WARMUP_ATTEMPTS) return
         Thread {
             try {
+                RustBridge.ensureInit(app)          // 核心注音引擎（失败仅降级，不阻断）
                 ensureStarted(app)
                 val m = Python.getInstance().getModule(MODULE)
                 m.callAttr("warmup")          // Python 侧自锁；内部失败不抛，用 status() 区分
@@ -93,7 +101,7 @@ object TextFrontend {
     fun describe(): String = try {
         val m = moduleRef.get()
         if (m == null) "未就绪（重试 ${attempts.get()}/$MAX_WARMUP_ATTEMPTS）"
-        else "内嵌 Python · " + m.callAttr("status").toString()
+        else RustBridge.describe() + " · " + m.callAttr("status").toString()
     } catch (t: Throwable) {
         "异常：" + t.message
     }
