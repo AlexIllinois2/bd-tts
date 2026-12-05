@@ -96,7 +96,13 @@ def _is_pron(t):
 
 
 def _dialect(pat):
-    """引擎 TEXT 方言 → Python re：[a|b] 备选转 (?:a|b)，其余原样。"""
+    """引擎 TEXT 方言 → Python re：[a|b] 备选转 (?:a|b)，其余原样。
+
+    空备选项必须丢弃：正则 (?:天|安|…|) 里的空臂在任意位置都能匹配空串，
+    会让"前置语境"条件形同虚设（实际案例：上游规则 `分 fen4 TEXT([天|…|情|](分))`
+    末尾多写一个 | ，导致全书所有"分"被改成 fen4）。备选全空的 [ | ] 编译成
+    永不命中 (?!)，该条规则自然失效而不误伤。
+    """
     out, i, n = [], 0, len(pat)
     while i < n:
         c = pat[i]
@@ -111,7 +117,11 @@ def _dialect(pat):
             continue
         inner = pat[i + 1:j]
         if "|" in inner and not inner.startswith("^"):
-            out.append("(?:" + "|".join(inner.split("|")) + ")")
+            alts = [a for a in inner.split("|") if a]
+            if not alts:
+                out.append(r"(?!)")
+            else:
+                out.append("(?:" + "|".join(alts) + ")")
         elif "|" in inner:                     # 否定字符集里的 | 无意义，去掉
             out.append("[" + inner.replace("|", "") + "]")
         else:
