@@ -205,8 +205,8 @@ fun AudiobookPage(refresh: Int, toast: (String) -> Unit) {
         }
     }
 
-    // 「txt 转 tts」：选一个 txt，后台经注音前端生成 <名>.tts + <名>-prompt.md
-    // （落在 Download/），交给 agent 按 prompt 校对注音后再添加进书架。
+    // 「txt 转 tts」：选一个 txt，后台经注音前端生成 <名>.tts（落在 Download/），
+    // 添加进书架即可播放。
     val genPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult

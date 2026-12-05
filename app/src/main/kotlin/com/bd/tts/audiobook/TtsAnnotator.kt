@@ -20,15 +20,13 @@ import java.nio.charset.Charset
 
 /**
  * 「生成 tts」：把用户选的 txt 全文经注音前端转成 .tts（听书专用注音版），
- * 同时产出一份注音校对 prompt（`<名字>-prompt.md`）。两个文件都落在系统的
- * Download/ 目录（MediaStore，API 29+；更旧设备退回 app 外部私有目录），
- * 用户可以把这两个文件一起交给 agent（按 prompt 里的规则校对注音错误），
- * 拿回修正后的全文存成 .tts 再添加进书架即可播放。
+ * 落在系统的 Download/ 目录（MediaStore，API 29+；更旧设备退回 app 外部
+ * 私有目录），用户可以添加进书架即可播放。
  *
- * 文本注音能力（编码探测、流式行数统计、批量注音、空行/注释直通、进度累计、
- * 校对 prompt 文案）在 TextFrontend（原 submodule tts_pipeline.py 的 Kotlin/Rust
- * 化，2026-12 全 Rust 化后 Python 已移除）；本类只做
- * App 层的事：SAF 选文件、按批喂字节/文本、把进度映射到 StateFlow、MediaStore 落盘。
+ * 文本注音能力（编码探测、流式行数统计、批量注音、空行/注释直通、进度累计）
+ * 在 TextFrontend（原 submodule tts_pipeline.py 的 Kotlin/Rust 化，2026-12
+ * 全 Rust 化后 Python 已移除）；本类只做 App 层的事：SAF 选文件、按批喂字节/
+ * 文本、把进度映射到 StateFlow、MediaStore 落盘。
  *
  * 结构保持：一行进、一行出（.tts 一行 = 一次朗读单元，与 TtsBooks 约定一致）。
  * 按 PUSH_BATCH_LINES 行整批推给流水线会话，会话保证输出行数与输入一致；
@@ -62,7 +60,7 @@ object TtsAnnotator {
             .apply { isDaemon = true; start() }
     }
 
-    /** 中断当前生成：已写出的 .tts 会保留（半成品），prompt 文件不再写出。 */
+    /** 中断当前生成：已写出的 .tts 会保留（半成品）。 */
     fun cancel() {
         worker?.interrupt()
     }
@@ -131,16 +129,8 @@ object TtsAnnotator {
             }
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
 
-            // 4) 写出校对 prompt。
-            val doneAtPrompt = annotator.done
-            update(State(running = true, phase = "写出校对 prompt", done = doneAtPrompt, total = total))
-            createOutput(app, "$base-prompt.md", "text/markdown").use { os ->
-                os.write(TextFrontend.fixPrompt().toByteArray(Charsets.UTF_8))
-            }
-
             update(State(running = false, done = annotator.done, total = total,
-                message = "已生成 Download/$base.tts 与 $base-prompt.md，" +
-                        "两个文件一起交给 agent 校对后再添加进书架"))
+                message = "已生成 Download/$base.tts"))
         } catch (_: InterruptedException) {
             update(State(running = false, message = "已取消生成"))
         } catch (t: Throwable) {

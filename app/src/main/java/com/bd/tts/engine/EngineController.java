@@ -157,6 +157,7 @@ public final class EngineController {
         synchronized (synthLock) {
             String annotated = TextFrontend.annotate(app, text);
             if (annotated != null) text = annotated;
+            else text = TextFrontend.fallbackNormalize(text);   // 未就绪：括号注音→引擎格式，防拼音被当正文朗读
             PinyinInline.Result py = PinyinInline.convert(text);
             String plainAnnotated = text;
             if (py.ssml) text = py.text;
@@ -286,6 +287,7 @@ public final class EngineController {
         // SSML 原样放行；前端未就绪或失败返回 null，按原文走引擎自带 g2p + 规则。
         String annotated = TextFrontend.annotate(app, text);
         if (annotated != null) text = annotated;
+        else text = TextFrontend.fallbackNormalize(text);   // 未就绪：括号注音→引擎格式，防拼音被当正文朗读
         // 内联拼音 [[词|pin1 yin1]] → SSML phoneme；调用方直接传 <speak> 也放行。
         // 关键：mtts 引擎必须收到 SSML + tts_text_type=ssml，引擎自带的 SsmlPhonemeNode
         // 才会按 ph 数字调朗读。若把 [[...]] 原文按 plain 送进去，方括号/竖线会被当
@@ -348,6 +350,7 @@ public final class EngineController {
             // 注音前端：裸文本先转全注音再进 PinyinInline；前端未热 / 失败返回 null 走原文。
             String annotated = TextFrontend.annotate(app, text);
             if (annotated != null) text = annotated;
+            else text = TextFrontend.fallbackNormalize(text);   // 未就绪：括号注音→引擎格式
             PinyinInline.Result py = PinyinInline.convert(text);
             String plainAnnotated = text;
             if (py.ssml) text = py.text;

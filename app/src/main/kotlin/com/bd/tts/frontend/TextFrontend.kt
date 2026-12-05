@@ -83,6 +83,16 @@ object TextFrontend {
         return RustBridge.annotateLine(text)
     }
 
+    /**
+     * annotate 未就绪时的合成兜底归一：把显示格式注音 词(pin1) 转成引擎格式
+     * [[词|pin1]]。fromDisplay 是纯字符串函数，不依赖引擎初始化、恒可用。
+     * 这样 .tts 注音书冷启动的第一段也能经 PinyinInline 转成 SSML 正确朗读；
+     * 否则括号里的拼音会被 mtts 当正文念出来（表现为跳转后第一段「读注音/乱码」，
+     * 引擎就绪后的后续段落正常）。对无注音普通文本是恒等变换，无副作用。
+     */
+    @JvmStatic
+    fun fallbackNormalize(text: String): String = RustBridge.fromDisplay(text)
+
     /** 给诊断页 / 状态展示用。 */
     @JvmStatic
     fun describe(): String = RustBridge.describe() + " · " + rulesDesc
