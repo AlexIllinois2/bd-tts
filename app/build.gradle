@@ -31,6 +31,11 @@ tasks.register('syncFrontend', Copy) {
 // 只按内容变化刷新，Copy 任务自带 up-to-date 检查。
 tasks.named('preBuild') { dependsOn 'syncFrontend' }
 
+// Gradle 9 的隐式依赖校验：Chaquopy 的 merge*PythonSources 把 app/src/main/python 当输入，
+// 而 syncFrontend 写这个目录，必须显式声明依赖，否则报 "implicit dependency"。
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('PythonSources') }
+     .configureEach { dependsOn 'syncFrontend' }
+
 android {
     namespace 'com.bd.tts'
     // Compose BOM 2025.10.00 / activity-compose 1.11.0 需要 36；本机 SDK 已装 android-36。
