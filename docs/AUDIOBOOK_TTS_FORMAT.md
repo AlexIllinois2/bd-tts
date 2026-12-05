@@ -97,7 +97,7 @@ Android 13+ 首次点播放时会请求 `POST_NOTIFICATIONS`；拒绝后声音�
 
 | 文件 | 职责 |
 | --- | --- |
-| `jni/tts_lines.c` | C/JNI 行数原语：数总行数、行号 ↔ 字节偏移（dup fd + memchr 线性扫描，不建索引） |
+| `jni/tts_lines.c` | C/JNI 行数原语：数总行数、行号 ↔ 字节偏移（pread + memchr 线性扫描，不建索引、不改 fd 位置） |
 | `audiobook/TtsNative.kt` | 上面三个 native 方法的 Kotlin 声明 |
 | `audiobook/TtsBooks.kt` | 书架登记（SAF URI 持久权限）、添加后异步统计行数、无索引字节流式读行 |
 | `audiobook/BookPrefs.kt` | 上次书、每本书记忆的行号 + 句号、定时时长 |

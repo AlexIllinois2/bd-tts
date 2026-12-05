@@ -43,6 +43,7 @@ object RustBridge {
      * 之后 annotateLine 恒为 null（原文兜底），不影响引擎可用性。
      */
     @JvmStatic
+    @Synchronized
     fun ensureInit(context: Context): Boolean {
         if (inited.get()) return true
         val dir = materializeData(context) ?: return false

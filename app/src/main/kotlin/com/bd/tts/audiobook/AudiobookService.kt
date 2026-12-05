@@ -224,6 +224,9 @@ class AudiobookService : Service() {
         val g = gen.incrementAndGet()
         clearPrefetch()
         lastPublishedLine = -1L
+        // seqCounter 每次 startBook 归零；不重置的话跳转后第一句可能恰好撞上
+        // 上一轮的同号 seq 被 worker 跳过发布，界面停留在旧行（看起来像跳转后显示错文本）。
+        lastPublishedSeq = -1L
         producerError = null
         synchronized(lock) { paused = pausedAtStart; lock.notifyAll() }
         worker?.interrupt()
@@ -718,7 +721,7 @@ class AudiobookService : Service() {
         try {
             val t = track ?: return g == gen.get()
             val bufferedMs = ((writtenFrames - t.playbackHeadPosition) / 24L).coerceAtLeast(0L)
-            val deadline = SystemClock.elapsedRealtime() + bufferedMs + 300L
+            var deadline = SystemClock.elapsedRealtime() + bufferedMs + 300L
             var lastPos = -1
             var stagnant = 0
             while (ok && g == gen.get() && t.playbackHeadPosition.toLong() < writtenFrames
@@ -727,6 +730,11 @@ class AudiobookService : Service() {
                     t.pause()
                     if (!waitWhilePaused(g)) { ok = false; break }
                     t.play()
+                    // 暂停可能远超原 deadline：不按恢复后的剩余帧重算，循环会立刻
+                    // 判超时进下一句（听起来像恢复后卡一下才接上 / 句尾被吞）。
+                    val leftMs = ((writtenFrames - t.playbackHeadPosition) / 24L)
+                        .coerceAtLeast(0L)
+                    deadline = SystemClock.elapsedRealtime() + leftMs + 300L
                     lastPos = -1
                     stagnant = 0
                 } else {
@@ -765,6 +773,9 @@ class AudiobookService : Service() {
     private fun pausePlayback() {
         if (bookId.isBlank() || worker?.isAlive != true) return
         synchronized(lock) { paused = true; lock.notifyAll() }
+        // 立即停住已写进 AudioTrack 的尾音：否则暂停后还会响几百毫秒，
+        // 而且恢复时先播这段陈旧缓冲，听感就是「点播放后要等几秒才接上」。
+        track?.pause()
         savePositionIfDue(force = true)
         releaseWakeLock()
         AudiobookState.update { it.copy(playing = false, message = "已暂停") }
@@ -778,6 +789,9 @@ class AudiobookService : Service() {
             return
         }
         synchronized(lock) { paused = false; lock.notifyAll() }
+        // 与 pausePlayback 的立即 pause 配对：恢复时先把 track 拉回 PLAYING，
+        // 不用等 worker 走到下一次 write 才出声。
+        track?.play()
         acquireWakeLock()
         session?.isActive = true
         AudiobookState.update { it.copy(playing = true, preparing = false, message = "") }

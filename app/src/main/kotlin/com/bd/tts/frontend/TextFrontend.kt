@@ -48,6 +48,9 @@ object TextFrontend {
     /**
      * 后台预热（幂等、可重试）：Rust 引擎释放数据 + 装载词典（约 1 秒）。
      * onReady 在就绪后回调（EngineController 借此第一时间下发增量规则）。
+     *
+     * 常驻入口：[BdTtsApp] 的 Application.onCreate 调用本方法；合成路径里的
+     * [annotate] 只在启动预热失败时做兜底重试，正常情况下不会再触发装载。
      */
     @JvmStatic
     fun warmup(context: Context, onReady: Runnable? = null) {

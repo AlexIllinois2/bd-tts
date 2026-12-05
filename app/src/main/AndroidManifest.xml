@@ -20,6 +20,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
+        android:name=".BdTtsApp"
         android:allowBackup="false"
         android:allowNativeHeapPointerTagging="false"
         android:largeHeap="true"
