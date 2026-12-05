@@ -106,15 +106,17 @@ public final class RuleManager {
         }
     }
 
-    /** 合并「N 份规则文件 + 上游 + vendor」→ merged 文件给前端，引擎恒为空规则。 */
+    /** 合并「用户自定义规则层」→ merged 文件给前端，引擎恒为空规则。读音唯一出处 = 内嵌注音引擎。 */
     public static synchronized Report apply(Context c) throws Exception {
         return apply(c, false);
     }
 
     /**
-     * 规则合并与生效（2026-11-22 起语义变更）：
-     *  - {@link #mergedFile}：三份规则的合并结果，**只作为注音前端的增量规则输入**
-     *    （TextFrontend.setRules 下发给内嵌 Python，frontend_rules.py 在注音输出上覆写）；
+     * 规则合并与生效（2026-11-22 起语义变更；2026-12-05 收敛为单一出处）：
+     *  - {@link #mergedFile}：用户自定义规则的合并结果，**只作为注音前端的增量规则输入**
+     *    （TextFrontend.setRules 下发给内嵌 Python，frontend_rules.py 在注音输出上覆写，
+     *    用户自定义 = 最高优先级）；远程(midu_unified_rule)与 vendor 层已舍弃——
+     *    读音唯一出处是内嵌注音引擎(txt-to-tts)；
      *  - 引擎真正读的规则路径（进程内资源根）：恒写「无规则」内容——发音已由前端
      *    全注音接管，规则在 SSML 文本上瞎匹配没有意义。
      * 因此 rep.sha 恒为 NO_RULES_SHA：规则内容变化不再触发引擎重建，
@@ -153,8 +155,10 @@ public final class RuleManager {
             }
             sourceCount = layers.size();
             materializeExtra(c, pyCount == 0 ? null : py.toString());
-            layers.add(textOrEmpty(upstreamFile(c)));
-            layers.add(textOrEmpty(vendorFile(c)));
+            // 2026-12-05 起：远程(midu_unified_rule)与 vendor 规则层舍弃——读音的唯一出处是
+            // 内嵌注音引擎(txt-to-tts)，其 PHRASES/语境规则已吸收两套规则的有效部分；
+            // 残余条目与本项目口径冲突（个 ge4/着 zhao1/了 liao3/病假 jia3 等，实测净 -8~-14）。
+            // 仅保留用户自定义规则层（RulesPage/外挂 py，最高优先级）。
             r = Rules.mergeOrdered(layers);
             frontendBytes = r.text().getBytes(StandardCharsets.UTF_8);
         }
