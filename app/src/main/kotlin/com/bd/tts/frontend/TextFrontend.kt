@@ -12,9 +12,11 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.jvm.JvmStatic
 
 /**
- * 注音前端（../txt 移植）：所有要进引擎的文本先经内嵌 Python 前端
- * （jieba + pypinyin + 41.3 万条大词表 + 语境决策层 + 一/不/三声变调）
- * 处理成 [[字词|pin1 yin2]] 全注音文本，再交给 PinyinInline 转 SSML 合成。
+ * 注音前端（源码来自 git submodule txt-to-tts）：所有要进引擎的文本先经内嵌 Python
+ * 前端（jieba + pypinyin + 41.3 万条大词表 + 语境决策层 + 一/不/三声变调）处理成
+ * [[字词|pin1 yin2]] 全注音文本，再交给 PinyinInline 转 SSML 合成。
+ * txt→tts 的编码探测、流式行数、批量注音会话、进度与校对 prompt 也由同一 submodule
+ * 的 tts_pipeline.py 提供，本对象只做 Kotlin ↔ Python 桥接。
  *
  * 语义（frontend_adapter.py）：
  *   - 裸汉字 run            → 全注音
@@ -94,6 +96,44 @@ object TextFrontend {
         else "内嵌 Python · " + m.callAttr("status").toString()
     } catch (t: Throwable) {
         "异常：" + t.message
+    }
+
+    // ---- txt -> tts 文本流水线能力（来自 submodule txt-to-tts/tts_pipeline.py）----
+    // 这些接口只依赖轻量模块，不需要等 annotate_tts 的 41 万词表 warmup 完成。
+
+    private fun pipeline(context: Context): PyObject? = try {
+        ensureStarted(context.applicationContext)
+        Python.getInstance().getModule("tts_pipeline")
+    } catch (t: Throwable) {
+        Log.w(TAG, "流水线模块加载失败：" + t.message)
+        null
+    }
+
+    /** 输入 txt 编码探测，返回 UTF-8 / UTF-16LE / UTF-16BE / GB18030。 */
+    @JvmStatic
+    fun detectCharset(context: Context, sample: ByteArray): String? = try {
+        pipeline(context)?.callAttr("detect_charset", sample)?.toString()
+    } catch (t: Throwable) {
+        Log.w(TAG, "编码探测失败：" + t.message)
+        null
+    }
+
+    /** 流式行数统计器（喂字节块，不整本进内存）。 */
+    @JvmStatic
+    fun newLineCounter(context: Context): PyObject? = pipeline(context)?.callAttr("new_line_counter")
+
+    /** 流式批量注音会话；total 仅用于进度分母。 */
+    @JvmStatic
+    fun newAnnotator(context: Context, total: Int): PyObject? =
+        pipeline(context)?.callAttr("new_annotator", total)
+
+    /** 预注音 .tts 的 agent 校对提示词。 */
+    @JvmStatic
+    fun fixPrompt(context: Context): String? = try {
+        pipeline(context)?.callAttr("fix_prompt")?.toString()
+    } catch (t: Throwable) {
+        Log.w(TAG, "提示词生成失败：" + t.message)
+        null
     }
 
     /**

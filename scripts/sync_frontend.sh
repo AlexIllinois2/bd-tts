@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 
 SRC="${1:-txt-to-tts}"
 DST="app/src/main/python"
-FILES=(annotate_tts.py decide_pinyin.py large_pinyin_digits.tsv)
+FILES=(annotate_tts.py decide_pinyin.py large_pinyin_digits.tsv frontend_adapter.py frontend_rules.py tts_pipeline.py)
 
 if [[ ! -d "$SRC/.git" && ! -f "$SRC/.git" ]]; then
   echo "错误：$SRC 不是 git submodule/仓库；请先 git submodule update --init --recursive" >&2

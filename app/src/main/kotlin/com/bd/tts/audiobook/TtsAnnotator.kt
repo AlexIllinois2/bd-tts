@@ -25,14 +25,18 @@ import java.nio.charset.Charset
  * 用户可以把这两个文件一起交给 agent（按 prompt 里的规则校对注音错误），
  * 拿回修正后的全文存成 .tts 再添加进书架即可播放。
  *
+ * 文本注音能力（编码探测、流式行数统计、批量注音、空行/注释直通、进度累计、
+ * 校对 prompt 文案）全部来自 submodule txt-to-tts 的 tts_pipeline.py；本类只做
+ * App 层的事：SAF 选文件、按批喂字节/文本、把进度映射到 StateFlow、MediaStore 落盘。
+ *
  * 结构保持：一行进、一行出（.tts 一行 = 一次朗读单元，与 TtsBooks 约定一致）。
- * 注音按批（BATCH_LINES 行）整块送前端——前端是行内 Han 替换，换行原样透传；
- * 批结果行数对不上时退回逐行注音，再失败该批按原文保留，绝不中断整本。
- * 空行 / # 注释行 / 纯标点行原样直通，不浪费前端调用。
+ * 按 PUSH_BATCH_LINES 行整批推给流水线会话，会话保证输出行数与输入一致；
+ * 会话异常时该批按原文保留，绝不中断整本。
  */
 object TtsAnnotator {
     private const val TAG = "TtsAnnotator"
-    private const val BATCH_LINES = 64
+    /** 仅控制喂给流水线会话的 I/O 批大小；注音逻辑在 tts_pipeline.py。 */
+    private const val PUSH_BATCH_LINES = 64
     /** 注音前端冷启动预热较长（词典装载），等它就绪的耐心上限。 */
     private const val FRONTEND_TIMEOUT_MS = 300_000L
 
@@ -81,12 +85,13 @@ object TtsAnnotator {
             update(State(running = true, phase = "等待注音前端就绪（首次约半分钟）"))
             waitFrontendReady(app)
 
-            // 2) 预扫总行数（进度分母）。
-            val total = countLines(app, uri, charset)
+            // 2) 预扫总行数（进度分母），建立流水线会话。
+            val total = countLines(app, uri)
+            val annotator = TextFrontend.newAnnotator(app, total)
+                ?: throw IllegalStateException("注音流水线会话创建失败")
             update(State(running = true, phase = "注音中", total = total))
 
-            // 3) 逐行注音写出 .tts。
-            var done = 0
+            // 3) 逐行写出 .tts；空行/注释直通、批量注音与进度累计均由流水线会话负责。
             // .tts 不是标准文本扩展名，MediaStore 会校验扩展名与 MIME 一致性，
             // 报 octet-stream 最稳（播放端只认字节流，不认 MIME）。
             createOutput(app, "$base.tts", "application/octet-stream").use { os ->
@@ -97,39 +102,36 @@ object TtsAnnotator {
                         app.contentResolver.openInputStream(uri)
                             ?: throw IllegalStateException("所选 txt 文件打不开"),
                         charset)).use { r ->
-                        val batch = ArrayList<String>(BATCH_LINES)
+                        val batch = ArrayList<String>(PUSH_BATCH_LINES)
                         var first = true
                         fun flushBatch() {
                             if (batch.isEmpty()) return
                             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                            val out = if (batch.all { it.isBlank() }) batch
-                                      else annotateBatch(app, batch)
-                            for (line in out) {
+                            val joined = batch.joinToString("\n")
+                            val lines = try {
+                                val out = annotator.callAttr("push_lines", joined).toString()
+                                val split = out.split("\n")
+                                if (split.size == batch.size) split else batch
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "批量注音失败，本批按原文保留：" + t.message)
+                                batch
+                            }
+                            for (line in lines) {
                                 if (!first) w.write("\n")
                                 w.write(line)
                                 first = false
                             }
-                            done += batch.size
                             batch.clear()
-                            update(State(running = true, phase = "注音中", done = done, total = total))
+                            val doneNow = annotator.callAttr("done").toInt()
+                            update(State(running = true, phase = "注音中", done = doneNow, total = total))
                         }
                         while (true) {
                             var line = r.readLine() ?: break
                             // 去 BOM / \r（与 TtsBookReader 的行为一致）
                             if (first && line.isNotEmpty()) line = line.removePrefix("\uFEFF")
                             if (line.endsWith("\r")) line = line.removeSuffix("\r")
-                            // 空行 / 注释行原样直通，但会中断当前批（结构必须逐行保真）
-                            if (line.isBlank() || line.startsWith("#")) {
-                                flushBatch()
-                                if (!first) w.write("\n")
-                                w.write(line)
-                                first = false
-                                done++
-                                update(State(running = true, phase = "注音中", done = done, total = total))
-                                continue
-                            }
                             batch.add(line)
-                            if (batch.size >= BATCH_LINES) flushBatch()
+                            if (batch.size >= PUSH_BATCH_LINES) flushBatch()
                         }
                         flushBatch()
                     }
@@ -137,13 +139,15 @@ object TtsAnnotator {
             }
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
 
-            // 3) 写出校对 prompt。
-            update(State(running = true, phase = "写出校对 prompt", done = done, total = total))
+            // 4) 写出校对 prompt（文案来自 txt-to-tts/tts_pipeline.py）。
+            val doneAtPrompt = annotator.callAttr("done").toInt()
+            update(State(running = true, phase = "写出校对 prompt", done = doneAtPrompt, total = total))
             createOutput(app, "$base-prompt.md", "text/markdown").use { os ->
-                os.write(fixPrompt().toByteArray(Charsets.UTF_8))
+                os.write((TextFrontend.fixPrompt(app) ?: "").toByteArray(Charsets.UTF_8))
             }
 
-            update(State(running = false, done = done, total = total,
+            val finalDone = annotator.callAttr("done").toInt()
+            update(State(running = false, done = finalDone, total = total,
                 message = "已生成 Download/$base.tts 与 $base-prompt.md，" +
                         "两个文件一起交给 agent 校对后再添加进书架"))
         } catch (_: InterruptedException) {
@@ -169,22 +173,8 @@ object TtsAnnotator {
     }
 
     /**
-     * 整批注音：前端是行内 Han 替换（换行原样透传），按批调用省 Python 往返。
-     * 批结果行数与输入不一致时退回逐行；每行独立失败兜为原文，批结果行数
-     * 恒与输入一致（调用方直接按行写出）。
-     */
-    private fun annotateBatch(app: Context, batch: List<String>): List<String> {
-        val joined = batch.joinToString("\n")
-        val out = TextFrontend.annotate(app, joined)
-        if (out != null) {
-            val lines = out.split("\n")
-            if (lines.size == batch.size) return lines
-        }
-        return batch.map { TextFrontend.annotate(app, it) ?: it }
-    }
-
-    /**
-     * 输入编码探测（输出恒为 UTF-8，探测只决定怎么读），判定规则见 TextCharset。
+     * 输入编码探测（输出恒为 UTF-8，探测只决定怎么读）。
+     * 判定算法来自 txt-to-tts/tts_pipeline.py，App 只负责采样与 Charset 映射。
      */
     private fun detectCharset(app: Context, uri: Uri): Charset {
         val buf = ByteArray(64 * 1024)
@@ -201,44 +191,33 @@ object TtsAnnotator {
             Log.w(TAG, "编码探测读取失败，按 UTF-8 兜底：${t.message}")
             return Charsets.UTF_8
         }
-        val cs = com.bd.tts.util.TextCharset.detect(buf, n)
-        if (cs != Charsets.UTF_8 && cs != Charsets.UTF_16LE && cs != Charsets.UTF_16BE)
-            Log.i(TAG, "输入编码判定为 GB18030（非 UTF-8 / UTF-16）")
-        return cs
+        val name = TextFrontend.detectCharset(app, buf.copyOf(n)) ?: return Charsets.UTF_8
+        return try {
+            val cs = Charset.forName(name)
+            if (cs != Charsets.UTF_8 && cs != Charsets.UTF_16LE && cs != Charsets.UTF_16BE)
+                Log.i(TAG, "输入编码判定为 $name")
+            cs
+        } catch (t: Throwable) {
+            Log.w(TAG, "未知编码 $name，按 UTF-8 兜底：${t.message}")
+            Charsets.UTF_8
+        }
     }
 
     /**
-     * 数总行数（进度分母）。UTF-8 / GB18030 里 0x0A 只可能是换行
-     * （UTF-8 续字节 ≥0x80，GB 双字节首 0x81-0xFE / 次 0x40-0xFE），
-     * 字节扫描最快；UTF-16 0x0A 可能落在码元内，必须按字符流数。
+     * 数总行数（进度分母）。算法来自 txt-to-tts/tts_pipeline.py：
+     * 流式喂字节块，UTF-16 的 0x0A 码元同样按字节统计，与逐行解码结果一致。
      */
-    private fun countLines(app: Context, uri: Uri, cs: Charset): Int {
-        if (cs == Charsets.UTF_16LE || cs == Charsets.UTF_16BE) {
-            return try {
-                app.contentResolver.openInputStream(uri)?.use { input ->
-                    BufferedReader(InputStreamReader(input, cs)).use { r ->
-                        var n = 0
-                        while (r.readLine() != null) n++
-                        n
-                    }
-                } ?: -1
-            } catch (t: Throwable) {
-                Log.w(TAG, "数行数失败（进度分母未知）：${t.message}")
-                -1
-            }
-        }
+    private fun countLines(app: Context, uri: Uri): Int {
+        val counter = TextFrontend.newLineCounter(app) ?: return -1
         return try {
             app.contentResolver.openInputStream(uri)?.use { input ->
-                var n = 0
                 val buf = ByteArray(64 * 1024)
-                var lastByte = -1
                 while (true) {
                     val read = input.read(buf)
                     if (read <= 0) break
-                    for (i in 0 until read) if (buf[i] == 0x0A.toByte()) n++
-                    lastByte = buf[read - 1].toInt()
+                    counter.callAttr("feed", buf.copyOf(read))
                 }
-                if (lastByte >= 0 && lastByte != 0x0A) n + 1 else n
+                counter.callAttr("finish").toInt()
             } ?: -1
         } catch (t: Throwable) {
             Log.w(TAG, "数行数失败（进度分母未知）：${t.message}")
@@ -271,33 +250,4 @@ object TtsAnnotator {
             .ifBlank { "听书" }
             .take(80)
 
-    /**
-     * 注音校对 prompt：与注音 prompt 同一套硬规则，但角色是「校对」——
-     * 输入是机器预标注的 .tts，改错音、补漏标、修格式，其余原样保留。
-     */
-    private fun fixPrompt(): String = """
-你是一名听书文本注音校对助手。我会发给你一本已经按「听书专用注音版」标注过的书籍文本，请逐句校对并修复其中的注音标注，然后把修正后的完整全文输出给我。
-
-## 背景
-文本用内联注音语法 [[字词|拼音]] 给听书引擎精确标注多音字与易错词读音。文中标注由机器预生成，可能有错音、漏标或格式错误。你的任务是校对：**错的改对、漏的补上、格式违规的修好**，除此之外一个字都不要动。
-
-## 注音语法（硬规则，违反的标注会被引擎静默忽略）
-1. 格式：[[字词|拼音 拼音 …]]——竖线右侧是该词每个字的读音，用空格分隔，逐字对应
-2. 字词必须是纯汉字（1~24 个字，不含标点/字母/空格）；要标的目标中间有标点时，拆开分别标注
-3. 每个音节 = 小写拼音 + 声调数字 1~5（5=轻声），ü 写作 v
-4. 儿化音词语: 儿字用none5占位, 拼音后跟r, : [[这儿|zher4 none5]], [[老头儿|lao3 tour2 none5]]
-5. 音节个数必须与汉字个数严格相等：单字 [[了|le5]]，双字 [[手指|shou2 zhi3]]，三字 [[大阪府|da4 ban3 fu3]]
-
-## 校对要点
-1. 先查格式：竖线两侧音节个数与汉字个数不等、声调数字越界（1~5 之外）、含大写或 ü 的标注，一律按硬规则修复；无法确定读音的标注宁可疑错改对
-2. 再查读音：多音字按上下文判断实际读音。引擎严格按数字调朗读、不做连读变调，注音必须写实际变调读音（一手→yi4 shou3、一个→yi2 ge4、不怕→bu2 pa4）
-3. 补漏标：所有不在 [[...]] 内的裸汉字都要补标；已有标注中正确的部分原样保留，不要重写
-4. 英文、数字、标点视发音情况可以部分改用中文标注
-5. 多音字变音情况复杂, 不要编写脚本或其他程序批量处理, 而是视作普通的文档翻译任务
-6. 不确定的词语请联网搜索掌握相关信息后再标注
-7. 节约token: 中途失败了重试时尽量接续而不是无脑重来
-
-## 输出要求
-- 输出校正后的完整全文：保持原有分段、换行、标点与所有正确的既有标注，可以顺手修一些明显的错字词，不添加任何解释或前后缀
-""".trim() + "\n"
 }

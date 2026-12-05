@@ -12,7 +12,10 @@ plugins {
 // submodule 锁定 commit（.gitmodules + gitlink），改完拼音在 txt-to-tts 提交并 push，
 // 再到本工程执行 `git submodule update --remote txt-to-tts` 更新指针并提交。
 def frontendDir = "${rootDir}/txt-to-tts"
-def frontendFiles = ['annotate_tts.py', 'decide_pinyin.py', 'large_pinyin_digits.tsv']
+def frontendFiles = [
+    'annotate_tts.py', 'decide_pinyin.py', 'large_pinyin_digits.tsv',
+    'frontend_adapter.py', 'frontend_rules.py', 'tts_pipeline.py'
+]
 frontendFiles.each { f ->
     if (!file("${frontendDir}/${f}").exists()) {
         throw new GradleException("注音前端 submodule 缺失 ${f}：请先运行 git submodule update --init --recursive")
@@ -22,7 +25,7 @@ frontendFiles.each { f ->
 tasks.register('syncFrontend', Copy) {
     description = '从 submodule txt-to-tts 复制运行时核心文件到 app/src/main/python'
     from(frontendDir) {
-        include 'annotate_tts.py', 'decide_pinyin.py', 'large_pinyin_digits.tsv'
+        include frontendFiles
     }
     into "${projectDir}/src/main/python"
 }
