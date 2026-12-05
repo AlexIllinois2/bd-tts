@@ -427,7 +427,7 @@ class AudiobookService : Service() {
     private fun produceIntoQueue(
         g: Int, id: String, requestedLine: Int, requestedSentence: Int
     ) {
-        // 听书期间规则按书的格式切换：.tts 注音书不套规则（发音全靠 [[字词|拼音]]），
+        // 听书期间规则按书的格式切换：.tts 注音书不套规则（发音全靠 字词(拼音) 注音），
         // .txt 原文书套正常规则（跟随规则页总开关）。只在模式变化时重建引擎；
         // 放在 producer 线程：停 daemon 可能要等它退出，别卡住主线程。
         val noRules = TtsBooks.get(this, id)?.txt != true

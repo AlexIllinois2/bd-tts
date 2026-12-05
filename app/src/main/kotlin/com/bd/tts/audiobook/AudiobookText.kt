@@ -1,11 +1,14 @@
 package com.bd.tts.audiobook
 
+import com.bd.tts.frontend.RustBridge
+
 /**
  * 朗读文本的「显示版」清洗，只给界面用。
  *
- * .tts 里的 `[[词|pin1 yin1]]` 是给 `PinyinInline` 生成 SSML 用的源码，
- * 直接摆在播放器上像代码、不易读。这里把它还原成纯文本：
- *   `他停下脚步，想起[[重|chong2]]逢的那个下午。` → `他停下脚步，想起重逢的那个下午。`
+ * .tts 的注音源码（2026-12 起主用 字词(pin1 yin1) 显示格式，旧文件为
+ * `[[词|pin1 yin1]]`）是给 `PinyinInline` 生成 SSML 用的，直接摆在播放器上
+ * 像代码、不易读。这里把它还原成纯文本：
+ *   `他停下脚步，想起重(chong2)逢的那个下午。` → `他停下脚步，想起重逢的那个下午。`
  *
  * 合成路径始终读原文，**不经过本对象**；因此显示得再干净也不影响发音。
  */
@@ -84,11 +87,13 @@ object AudiobookText {
      *
      * - 短句（<= targetChars）原样返回，不增加额外停顿。
      * - 尽量在标点后切；找不到标点时按字数硬切，保证单片不会过长。
-     * - 切点只落在标点 / 普通字符后，不会劈开 `[[词|pin1 yin1]]` 注音标记
-     *   （标记内部只有汉字、字母、数字、| 和空格，不含这里用到的标点）。
+     * - 切点只落在标点 / 普通字符后，不会劈开注音标记（入口已把两种格式归一成
+     *   `[[词|pin1 yin1]]`，标记内部只有汉字、字母、数字、| 和空格，不含这里用到的标点）。
      */
     fun chunks(sentence: String, targetChars: Int = 90): List<String> {
-        val s = sentence.trim()
+        // 先把显示格式注音 词(pin1) 归一成 [[词|pin1]]（单一校验真相在 Rust），
+        // 下方的 inTag 状态机随之保护两种格式；返回的片段是引擎格式，合成直通。
+        val s = RustBridge.fromDisplay(sentence.trim()).trim()
         if (s.isEmpty()) return emptyList()
         if (s.length <= targetChars) return listOf(s)
 
@@ -147,6 +152,9 @@ object AudiobookText {
         if (s.startsWith("<speak", ignoreCase = true)) {
             s = unescapeXml(XML_TAG.replace(s, "")).trim()
         }
+        // 显示格式注音 词(pin1) 先归一成 [[词|pin1]]（校验在 Rust，防止把
+        // 正文里普通括号内容 误当注音摘除），再统一由 INLINE 摘除。
+        s = RustBridge.fromDisplay(s)
         s = INLINE.replace(s) { it.groupValues[1] }
         s = BARE.replace(s) { it.groupValues[1] }
         s = RUNNING_SPACE.replace(s, " ")

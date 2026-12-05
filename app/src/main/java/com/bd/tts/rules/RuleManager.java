@@ -85,7 +85,7 @@ public final class RuleManager {
     /** 听书专用：注释-only 的规则文件，引擎加载后等于没有任何发音规则。
         引擎恒为空规则（发音全交给前端），故 public 供设置页/诊断展示。 */
     public static final String NO_RULES_TEXT =
-            "# 听书模式：不使用任何规则文件，发音完全由 .tts 中的 [[字词|拼音]] 决定\n";
+            "# 听书模式：不使用任何规则文件，发音完全由 .tts 中的 字词(拼音) 注音决定\n";
 
     public static final class Report {
         public final Rules.Result result;

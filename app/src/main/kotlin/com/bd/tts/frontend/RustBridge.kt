@@ -98,6 +98,30 @@ object RustBridge {
         null
     }
 
+    /**
+     * [[字词|pin1]] → 字词(pin1)（.tts 写盘用）。纯字符串函数，不依赖引擎初始化；
+     * 只转换合法 TAG（词纯汉字、音节 [a-züv]+[1-5]、音节数=字数），非法原样保留。
+     */
+    @JvmStatic
+    fun toDisplay(text: String): String = try {
+        nativeToDisplay(text)
+    } catch (t: Throwable) {
+        Log.w(TAG, "toDisplay 异常：" + t.message)
+        text
+    }
+
+    /**
+     * 字词(pin1) → [[字词|pin1]]。annotate_full 入口已内置同一转换；
+     * 供显示层（去注音/切句保护）复用同一套校验。失败返回原文。
+     */
+    @JvmStatic
+    fun fromDisplay(text: String): String = try {
+        nativeFromDisplay(text)
+    } catch (t: Throwable) {
+        Log.w(TAG, "fromDisplay 异常：" + t.message)
+        text
+    }
+
     /** 引擎状态（诊断页）。 */
     @JvmStatic
     fun describe(): String =
@@ -134,4 +158,6 @@ object RustBridge {
     private external fun nativeAnnotateLine(text: String): String?
     private external fun nativeSetRules(merged: String?, extra: String?): String?
     private external fun nativeSegment(text: String): Array<String>?
+    private external fun nativeToDisplay(text: String): String
+    private external fun nativeFromDisplay(text: String): String
 }
