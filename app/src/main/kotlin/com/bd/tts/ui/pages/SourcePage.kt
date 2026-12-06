@@ -126,17 +126,17 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         }
 
         item {
-            SectionLabel("常驻")
+            SectionLabel("设置")
             GroupCard {
                 SwitchRow(
                     icon = Icons.Default.Settings,
-                    title = "服务常驻",
+                    title = "常驻服务",
                     checked = resident,
                     onCheckedChange = { on ->
                         resident = on
                         prefs.residentEnabled(on)
                         ResidentKeeper.sync(ctx)
-                        toast(if (on) "已开启服务常驻" else "已关闭服务常驻")
+                        toast(if (on) "已开启常驻服务" else "已关闭常驻服务")
                     }
                 )
                 if (resident && !batteryIgnored) {
@@ -152,10 +152,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                     }
                 }
             }
-        }
 
-        item {
-            SectionLabel("快捷设置")
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton("系统 TTS", Icons.Default.Settings,
