@@ -93,35 +93,6 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            SectionLabel("常驻")
-            GroupCard {
-                SwitchRow(
-                    icon = Icons.Default.Settings,
-                    title = "服务常驻",
-                    subtitle = "开机自启 · 引擎支持环境 / 引擎 / 注音前端常驻（默认开）",
-                    checked = resident,
-                    onCheckedChange = { on ->
-                        resident = on
-                        prefs.residentEnabled(on)
-                        ResidentKeeper.sync(ctx)
-                        toast(if (on) "已开启：环境 / 引擎 / 注音前端保持就绪" else "已关闭常驻")
-                    }
-                )
-                if (resident && !batteryIgnored) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        TextButton(onClick = {
-                            try {
-                                ctx.startActivity(
-                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                                        .setData(Uri.parse("package:${ctx.packageName}"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            } catch (_: Exception) { toast("当前系统不支持直达电池优化设置") }
-                        }) { Text("加入电池优化白名单") }
-                    }
-                }
-            }
-        }
 
         item {
             SectionLabel("语音包")
@@ -150,6 +121,36 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                             else toast("没枚举到音色：$err")
                         }
                     }, Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        item {
+            SectionLabel("常驻")
+            GroupCard {
+                SwitchRow(
+                    icon = Icons.Default.Settings,
+                    title = "服务常驻",
+                    subtitle = "开机自启 · 引擎支持环境 / 引擎 / 注音前端常驻（默认开）",
+                    checked = resident,
+                    onCheckedChange = { on ->
+                        resident = on
+                        prefs.residentEnabled(on)
+                        ResidentKeeper.sync(ctx)
+                        toast(if (on) "已开启：环境 / 引擎 / 注音前端保持就绪" else "已关闭常驻")
+                    }
+                )
+                if (resident && !batteryIgnored) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        TextButton(onClick = {
+                            try {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                        .setData(Uri.parse("package:${ctx.packageName}"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) { toast("当前系统不支持直达电池优化设置") }
+                        }) { Text("加入电池优化白名单") }
+                    }
                 }
             }
         }
