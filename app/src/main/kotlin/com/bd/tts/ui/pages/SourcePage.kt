@@ -98,8 +98,8 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
             GroupCard {
                 SwitchRow(
                     icon = Icons.Default.Settings,
-                    title = "注音前端常驻",
-                    subtitle = "开机自启 · 引擎环境与引擎常驻（默认开）",
+                    title = "服务常驻",
+                    subtitle = "开机自启 · 引擎支持环境 / 引擎 / 注音前端常驻（默认开）",
                     checked = resident,
                     onCheckedChange = { on ->
                         resident = on
