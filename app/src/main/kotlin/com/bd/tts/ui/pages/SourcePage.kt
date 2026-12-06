@@ -105,7 +105,7 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
                         resident = on
                         prefs.residentEnabled(on)
                         ResidentKeeper.sync(ctx)
-                        toast(if (on) "已开启：注音前端与引擎保持就绪" else "已关闭常驻")
+                        toast(if (on) "已开启：环境 / 引擎 / 注音前端保持就绪" else "已关闭常驻")
                     }
                 )
                 if (resident && !batteryIgnored) {
