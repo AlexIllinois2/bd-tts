@@ -2,7 +2,6 @@ package com.bd.tts.frontend
 
 import android.content.Context
 import android.util.Log
-import com.bd.tts.BuildConfig
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -129,13 +128,17 @@ object RustBridge {
         if (!inited.get()) "Rust 未就绪" else "Rust 引擎 · 数据已装载"
 
     /**
-     * assets/tts_data/ → filesDir/tts_data/。以 versionCode 作盖章：App 升级
-     * （引擎数据随之更新）后整体重释放；同时逐文件校验存在性防半删状态。
+     * assets/tts_data/ → filesDir/tts_data/。以构建时生成的内容哈希作盖章：
+     * 词典数据一变就整体重释放，不再依赖 versionCode；同时逐文件校验存在性防半删状态。
      */
     private fun materializeData(context: Context): File? = try {
         val outDir = File(context.filesDir, "tts_data")
         val stamp = File(outDir, ".stamp")
-        val mark = BuildConfig.VERSION_CODE.toString()
+        val mark = try {
+            context.assets.open("tts_data/.stamp").bufferedReader().use { it.readText().trim() }
+        } catch (t: Throwable) {
+            ""   // 老包没有 .stamp：与 filesDir 里的盖章不等，强制重释放一次
+        }
         val complete = DATA_FILES.all { File(outDir, it).isFile }
         if (!stamp.exists() || stamp.readText().trim() != mark || !complete) {
             outDir.mkdirs()

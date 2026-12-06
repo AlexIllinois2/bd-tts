@@ -24,14 +24,26 @@ tasks.register('updateFrontendSubmodule', Exec) {
 // Rust 引擎数据（约 24MB，dump_data.py 从 Python 管线最终状态导出的单一真相源）
 // 打进 APK assets，首次启动由 RustBridge 释放到 filesDir 再装载。
 def rustDataDir = "${frontendDir}/rs_engine/data"
+def rustDataNames = ['phrases.tsv', 'singles.tsv', 'freq.tsv', 'tags.tsv',
+                     'hmm.json', 'posseg.json', 'novel_keys.txt', 'chu_blocks.txt', 'erhua.json']
 tasks.register('syncRustData', Copy) {
     dependsOn 'updateFrontendSubmodule'
     description = '从 submodule txt-to-tts 复制 Rust 引擎数据文件到 app/src/main/assets/tts_data'
-    from(rustDataDir) {
-        include 'phrases.tsv', 'singles.tsv', 'freq.tsv', 'tags.tsv',
-                'hmm.json', 'posseg.json', 'novel_keys.txt', 'chu_blocks.txt', 'erhua.json'
-    }
+    from(rustDataDir) { include rustDataNames }
     into "${projectDir}/src/main/assets/tts_data"
+    // 内容哈希盖章：词典任何变化都会让 App 升级后重释放，不需要手工 bump versionCode。
+    doLast {
+        def md = java.security.MessageDigest.getInstance('SHA-256')
+        rustDataNames.sort().each { name ->
+            md.update(name.getBytes('UTF-8'))
+            file("${rustDataDir}/${name}").withInputStream { s ->
+                byte[] buf = new byte[8192]
+                int n = 0
+                while ((n = s.read(buf)) != -1) { md.update(buf, 0, n) }
+            }
+        }
+        file("${destinationDir}/.stamp").text = md.digest().encodeHex().toString()
+    }
 }
 
 // ---- Rust 引擎 so：preBuild 时自动交叉编译 + 安装 ----
@@ -119,7 +131,7 @@ android {
         applicationId "com.bd.tts"
         minSdk 26
         targetSdk 34
-        versionCode 7
+        versionCode 8
         versionName "1.3.1"
 
         // 本包只有 arm64-v8a 的厂商库闭包（见 README §0）。
