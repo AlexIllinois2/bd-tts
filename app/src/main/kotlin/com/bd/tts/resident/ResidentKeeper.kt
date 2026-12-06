@@ -12,13 +12,9 @@ import com.bd.tts.engine.MttsRuntime
 import com.bd.tts.frontend.RustBridge
 import com.bd.tts.frontend.TextFrontend
 import com.bd.tts.util.Prefs
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
 
 /**
- * 注音前端常驻（设置页开关，默认开）：开机自启 + 三条链路保持预热驻留，
- * 不新增前台通知服务，进程仍由系统 TTS 绑定 / 听书 / Legado 服务承载。
+ * 「服务常驻」总控：开/关前台服务 + 三条链路预热自检。
  *
  * 常驻的三条链路：
  * 1. 引擎支持环境：MttsRuntime 的 dex 释放 + DexClassLoader + PrepareEnvironment
@@ -26,40 +22,32 @@ import java.util.concurrent.TimeUnit
  * 2. 合成引擎：ResourceRoot 镜像 + createEngine/initEngine，handle 进程内复用；
  * 3. 注音前端：libtxttts.so + tts_data 词典 + 增量规则，常驻约 80MB。
  *
- * 保活手段：进程内周期自检 + AlarmManager 自检广播（进程被回收后拉起重新预热），
- * 以及设置页可选的「忽略电池优化」白名单。自检只补未就绪的部分，不打断正在合成。
+ * 进程被回收后由前台服务 + START_STICKY + alarm 兜底拉起，重新预热这三条链路。
  */
 object ResidentKeeper {
     const val ACTION_CHECK = "com.bd.tts.resident.CHECK"
 
     private const val TAG = "ResidentKeeper"
     private const val CHECK_INTERVAL_MS = 10 * 60 * 1000L
-    private const val IN_PROCESS_INTERVAL_SEC = 180L
-
-    /** 进程内自检调度器；进程被系统回收后由 AlarmManager 广播重新拉起。 */
-    private var checker: ScheduledExecutorService? = null
+    private const val RESTART_DELAY_MS = 3 * 1000L
 
     /** 供设置页 / 诊断显示：三条链路是否都处于就绪状态。 */
     @Volatile
     var warm = false
         private set
 
-    /** 开关变动、Application 启动、开机广播都走这里。幂等，可反复调用。 */
+    /** 开关变动、Application 启动、开机广播都走这里。幂等。 */
     @JvmStatic
     fun sync(context: Context) {
         val app = context.applicationContext
         if (!Prefs.get(app).residentEnabled()) {
             cancelCheck(app)
-            synchronized(this) {
-                checker?.shutdownNow()
-                checker = null
-            }
             warm = false
+            ResidentService.stop(app)
             return
         }
-        ensureWarm(app)
+        ResidentService.start(app)
         scheduleCheck(app)
-        scheduleInProcess(app)
     }
 
     /**
@@ -76,7 +64,7 @@ object ResidentKeeper {
             val frontendReady = RustBridge.isReady()
             warm = envReady && engineReady && frontendReady
             Log.i(TAG, "常驻自检：支持环境=${yes(envReady)} 引擎=${yes(engineReady)} " +
-                "注音前端=${yes(frontendReady)}")
+                "注音前端=${yes(frontendReady)} 服务=${ResidentService.running}")
             if (!frontendReady) TextFrontend.warmup(app)
             if (!envReady || !engineReady) EngineController.get(app).warmupEngine()
         } catch (t: Throwable) {
@@ -86,7 +74,7 @@ object ResidentKeeper {
 
     private fun yes(ok: Boolean): String = if (ok) "常驻" else "预热中"
 
-    /** 进程被回收后用 alarm 广播把进程拉回来并重新预热；关掉开关时撤销。 */
+    /** 定期自检广播：进程/服务被回收后把服务与三条链路拉回来。 */
     private fun scheduleCheck(context: Context) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         am.setInexactRepeating(
@@ -102,24 +90,20 @@ object ResidentKeeper {
         am.cancel(checkPendingIntent(context))
     }
 
+    /** 服务 onDestroy 的非主动停止兜底：几秒后重新拉起。 */
+    fun scheduleRestart(context: Context) {
+        if (!Prefs.get(context).residentEnabled()) return
+        val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + RESTART_DELAY_MS,
+            checkPendingIntent(context))
+    }
+
     private fun checkPendingIntent(context: Context): PendingIntent {
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         else PendingIntent.FLAG_UPDATE_CURRENT
         return PendingIntent.getBroadcast(context, 2,
             Intent(context, ResidentBootReceiver::class.java).setAction(ACTION_CHECK), flags)
-    }
-
-    /** 进程活着时的细粒度自检：alarm 周期较长，兜底 handle 被超时/报错销毁的情况。 */
-    @Synchronized
-    private fun scheduleInProcess(context: Context) {
-        if (checker != null) return
-        val app = context.applicationContext
-        checker = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "bd-resident-check").apply { isDaemon = true }
-        }.also {
-            it.scheduleWithFixedDelay({ ensureWarm(app) },
-                IN_PROCESS_INTERVAL_SEC, IN_PROCESS_INTERVAL_SEC, TimeUnit.SECONDS)
-        }
     }
 }

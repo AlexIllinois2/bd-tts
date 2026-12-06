@@ -105,6 +105,16 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- 服务常驻：前台服务让划掉后台后进程仍活着，保持引擎/注音前端就绪。 -->
+        <service
+            android:name=".resident.ResidentService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="离线 TTS 常驻：保持引擎支持环境、引擎与注音前端就绪，供系统 TTS 与阅读器即时朗读" />
+        </service>
+
         <!-- 规则页「文本编辑」把 files/rules 下的规则文件交给系统编辑器打开。 -->
         <provider
             android:name="androidx.core.content.FileProvider"
