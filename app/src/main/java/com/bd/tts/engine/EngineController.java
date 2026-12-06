@@ -14,10 +14,12 @@ import com.bd.tts.util.Prefs;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** 引擎生命周期：规则代数 → 资源根 → 引擎实例 → 后端选择 / 自动降级。 */
 public final class EngineController {
     private static volatile EngineController sInstance;
+    private static final AtomicBoolean engineWarmupStarted = new AtomicBoolean(false);
 
     private final Context app;
     private long handle = 0;
@@ -62,6 +64,34 @@ public final class EngineController {
             }
         }
         return sInstance;
+    }
+
+    /**
+     * 合成引擎启动预热（与 [TextFrontend] 注音前端并列，由 BdTtsApp.onCreate 触发）：
+     * 资源根解析/语音包镜像 → dex 释放 + PrepareEnvironment → createEngine + initEngine
+     * （模型加载），一次性在后台做完。别的 app（系统 TTS / Legado）首次合成直接命中
+     * 已就绪的引擎与资源根缓存，不再等 ~5s 冷启动。
+     *
+     * 幂等，进程内只跑一次；失败只记日志、status 标未就绪，合成路径仍按原样重试，
+     * 不影响可用性。资源根解析本身带缓存，预热成功后首次合成也直接复用。
+     */
+    public void warmupEngine() {
+        if (!engineWarmupStarted.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            try {
+                Prefs p = Prefs.get(app);
+                String voice = p.voice();
+                ResourceRoot.Prepare prep = ResourceRoot.prepare(app, voice);
+                voices = prep.voices;
+                MttsRuntime.get(app).warmup(prep.root.getAbsolutePath(), voice);
+                status = "引擎预热就绪 · " + prep.sourceId;
+            } catch (Throwable t2) {
+                status = "引擎预热未就绪（首次合成将重试）：" + t2.getMessage();
+                Log.w(TAG, "引擎预热失败：" + t2.getMessage());
+            }
+        }, "tts-engine-warmup");
+        t.setDaemon(true);
+        t.start();
     }
 
     public String status() { return status; }

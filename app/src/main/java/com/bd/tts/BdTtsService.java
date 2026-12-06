@@ -49,7 +49,9 @@ public class BdTtsService extends TextToSpeechService {
     @Override public void onCreate() {
         super.onCreate();
         RuleUpdateService.schedule(this);
-        EngineController.get(this).invalidate();
+        // 不再 invalidate：这里原本会丢掉 BdTtsApp 启动预热好的资源根缓存，
+        // 导致别的 app 首次合成又走一遍 SAF zip 指纹遍历（~4s）。音色/语音源
+        // 的变化由设置页 Actions.invalidate 显式驱动，无需服务每次创建都清。
         rulesReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
                 Log.i(TAG, "规则已更新：刷新注音前端增量规则（引擎恒为空规则，无需重建）");

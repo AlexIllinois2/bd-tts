@@ -161,6 +161,30 @@ public final class MttsRuntime {
         }
     }
 
+    /**
+     * 启动预热：dex 释放 + DexClassLoader + PrepareEnvironment + createEngine/initEngine。
+     * 与首次合成走同一套 init/ensureEngine，命中 cachedHandle 后首次合成直接复用，
+     * 省掉别的 app 冷启动首次开播最费时的 dex 装载 + 模型加载（实测 ~5s 的主因）。
+     * 失败只记日志并销毁半建的 handle，不影响正常合成路径重试。
+     * 注意：回调代理读的是 currentChunks/currentSink/currentState 这些 volatile 字段，
+     * 预热时它们为 null，newCb 内部会安全返回，不会产生 PCM 副作用。
+     */
+    public synchronized void warmup(String voiceRoot, String voice) {
+        if (!init()) {
+            Log.w(TAG, "引擎预热跳过：init 未就绪 " + lastError);
+            return;
+        }
+        String useVoice = (voice == null || voice.trim().isEmpty()) ? VOICE : voice.trim();
+        try {
+            ensureEngine(newCb(), voiceRoot, useVoice, "plain");
+            Log.i(TAG, "引擎预热完成 handle=" + cachedHandle + " voice=" + useVoice
+                    + " root=" + voiceRoot);
+        } catch (Throwable t) {
+            destroyCached();
+            Log.w(TAG, "引擎预热失败（首次合成会重试）：" + describe(t));
+        }
+    }
+
     /** 合成一整段，返回 PCM（16bit/24k）。默认 plain + 默认音色（兼容旧调用）。 */
     public byte[] synth(final String text, final String voiceRoot, int timeoutMs) throws Exception {
         return synth(text, voiceRoot, VOICE, timeoutMs, "plain");
