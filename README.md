@@ -82,9 +82,9 @@ midu-tts/
 │       │   ├── audiobook/                   # 听书：TtsBooks / BookPrefs / AudiobookService / State
 │       │   ├── legado/                      # LegadoHttpServer / LegadoHttpService / LegadoImport / WavEncoder / LegadoState
 │       │   └── frontend/TextFrontend.kt     # 注音前端桥：所有文本先经内嵌 Python 转全注音
-│       ├── python/                          # 注音前端（Chaquopy 打包；3 个核心文件由 submodule 构建前复制，不入库）
-│       │   ├── annotate_tts.py / decide_pinyin.py   # 来自 submodule txt-to-tts（jieba+pypinyin+大词表+语境决策+变调）
-│       │   ├── large_pinyin_digits.tsv      # 来自 submodule txt-to-tts：41.3 万条词组读音大词表
+│       ├── python/                          # 注音前端（Chaquopy 打包；3 个核心文件由本地 txt-to-tts 构建前复制，不入库）
+│       │   ├── annotate_tts.py / decide_pinyin.py   # 来自本地 txt-to-tts（jieba+pypinyin+大词表+语境决策+变调）
+│       │   ├── large_pinyin_digits.tsv      # 来自本地 txt-to-tts：41.3 万条词组读音大词表
 │       │   └── frontend_adapter.py          # Kotlin↔Python 适配层（warmup/annotate/status，本工程维护）
 │       ├── assets/rules/vendor_unified_rule.txt   # 规则种子（纯文本，随工程）
 │       ├── assets/midu/                          # prepare_vendor.py 生成，.gitignore 忽略
@@ -93,13 +93,13 @@ midu-tts/
 ├── scripts/
 │   ├── prepare_vendor.py                # rig → jniLibs/assets，先按 MANIFEST.md5 校验原件
 │   ├── verify_rules.py                  # 离线复算三层合并（纯 Python，与 Java 同语义）
-│   ├── sync_frontend.sh                 # 从 submodule txt-to-tts 同步前端核心文件 + 冒烟
+│   ├── sync_frontend.sh                 # 从本地 txt-to-tts 同步前端核心文件 + 冒烟
 │   └── mumu_debug.sh                    # MuMu：连接/ABI 预检/装包/推语音包/设默认引擎/logcat
 ├── local_rules/user_rules.txt           # 离线校验用的用户规则样例
 └── docs/
     ├── PRONUNCIATION_KNOBS.md           # REA 静态盘点：所有可调发音/韵律的口子
     ├── LEGADO_AND_KNOBS.md              # 0.2.0：参数模型、Legado HTTP 接口、导入配置
-    ├── TTS_FRONTEND.md                 # 注音前端：submodule txt-to-tts 内嵌 Python 管线、接入点与开销
+    ├── TTS_FRONTEND.md                 # 注音前端：本地 txt-to-tts 前端管线、接入点与开销
     ├── RULE_FORMAT.md                   # 规则语法、三层优先级、自动更新
     └── SHIZUKU.md                       # Shizuku 直读 MultiTTS 的原理与排查
 ```

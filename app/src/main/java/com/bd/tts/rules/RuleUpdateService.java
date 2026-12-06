@@ -11,7 +11,7 @@ import com.bd.tts.util.Prefs;
 
 /**
  * 2026-12-05 起：远程规则源（midu_unified_rule）停用——读音的唯一出处是内嵌注音引擎
- * （txt-to-tts submodule），其 PHRASES/语境规则已吸收远程与 vendor 规则的有效部分，
+ * （本地 txt-to-tts），其 PHRASES/语境规则已吸收远程与 vendor 规则的有效部分，
  * 残余条目与本项目口径冲突。用户自定义规则（RulesPage / 外挂 py）不受影响，仍最高优先级。
  *
  * 保留 JobService 壳与 schedule()（改为仅清理已注册任务）以兼容既有调用方

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 手动把注音前端核心文件从 git submodule txt-to-tts 同步进 app/src/main/python/，
+# 手动把注音前端核心文件从本地 txt-to-tts 同步进 app/src/main/python/，
 # 并跑一次适配层冒烟，确认新词典/规则仍能正常出全注音。
 #
-# 正常构建无需手动跑：app/build.gradle 的 syncFrontend task 已挂在 preBuild 上，
-# 每次 assemble/install 都会自动按内容变化刷新。本脚本用于改完拼音后的即时验证。
+# 正常构建无需手动跑：app/build.gradle 的 syncRustData 已挂在 preBuild 上，
+# 每次 assemble/install 自动同步 Rust 引擎数据。本脚本仅用于手工核对 Python 管线。
 #
-# 用法：scripts/sync_frontend.sh [源目录]    # 默认仓库内 submodule txt-to-tts
+# 用法：scripts/sync_frontend.sh [源目录]    # 默认仓库内本地目录 txt-to-tts
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,13 +14,13 @@ DST="app/src/main/python"
 FILES=(annotate_tts.py decide_pinyin.py large_pinyin_digits.tsv frontend_adapter.py frontend_rules.py tts_pipeline.py)
 
 if [[ ! -d "$SRC/.git" && ! -f "$SRC/.git" ]]; then
-  echo "错误：$SRC 不是 git submodule/仓库；请先 git submodule update --init --recursive" >&2
+  echo "错误：$SRC 不是有效的源目录（需含 .git）；请确认本地 txt-to-tts 已放置" >&2
   exit 1
 fi
 
 for f in "${FILES[@]}"; do
   if [[ ! -f "$SRC/$f" ]]; then
-    echo "错误：$SRC/$f 不存在（submodule 未 checkout 到含该文件的 commit？）" >&2
+    echo "错误：$SRC/$f 不存在（本地前端目录内容不完整？）" >&2
     exit 1
   fi
 done

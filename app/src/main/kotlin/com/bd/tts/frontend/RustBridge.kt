@@ -9,10 +9,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Rust 注音引擎桥（自 2026-12 起接管核心注音，取代内嵌 Python 的
  * jieba + pypinyin + 41.3 万词表管线；Python 只保留编排与规则层）。
  *
- * 原生库：libtxttts.so（由 txt-to-tts submodule 的 rs_engine/ 交叉编译，
+ * 原生库：libtxttts.so（由本地 txt-to-tts 的 rs_engine/ 交叉编译，
  * `cargo build --release --target aarch64-linux-android`，产物放
  * src/main/jniLibs/arm64-v8a/）。数据文件：APK assets/tts_data/（约 24MB，
- * 由 syncRustData 从 submodule rs_engine/data/ 复制），首次启动释放到
+ * 由 syncRustData 从 txt-to-tts rs_engine/data/ 复制），首次启动释放到
  * filesDir/tts_data/ 后由 native 装载（约 1 秒，取代原 Python 预热 30s）。
  *
  * 本类方法均为 @JvmStatic，是 Rust 引擎对 Kotlin 的唯一入口：nativeInit /

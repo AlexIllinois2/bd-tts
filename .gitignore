@@ -35,12 +35,15 @@ vendor/
 # 本地参考素材（MultiTTS apk / 字节语音包 zip，仅用于本机提取内置资源）
 .tmp/
 
-# 注音前端运行时核心文件：从 git submodule txt-to-tts 构建前复制，不在此维护副本
-# （发音/词典只改 txt-to-tts，再 git submodule update --remote 更新本工程 gitlink）
+# 注音前端源项目：仅本机放置，主仓库不跟踪（也不再是 submodule）
+# 发音/词典只改 txt-to-tts 自身，更新时在该目录内自行 git pull
+txt-to-tts/
+
+# 注音前端运行时核心文件：构建前从本地 txt-to-tts 复制，不在此维护副本
 app/src/main/python/annotate_tts.py
 app/src/main/python/decide_pinyin.py
 app/src/main/python/large_pinyin_digits.tsv
-# Rust 引擎数据同理由 syncRustData 在 preBuild 时从 submodule 生成，不入库
+# Rust 引擎数据同理由 syncRustData 在 preBuild 时从本地 txt-to-tts 生成，不入库
 app/src/main/assets/tts_data/
 
 # 本机会话数据

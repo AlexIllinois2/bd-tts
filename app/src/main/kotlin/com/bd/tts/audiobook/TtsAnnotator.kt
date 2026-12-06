@@ -24,7 +24,7 @@ import java.nio.charset.Charset
  * 私有目录），用户可以添加进书架即可播放。
  *
  * 文本注音能力（编码探测、流式行数统计、批量注音、空行/注释直通、进度累计）
- * 在 TextFrontend（原 submodule tts_pipeline.py 的 Kotlin/Rust 化，2026-12
+ * 在 TextFrontend（原 txt-to-tts tts_pipeline.py 的 Kotlin/Rust 化，2026-12
  * 全 Rust 化后 Python 已移除）；本类只做 App 层的事：SAF 选文件、按批喂字节/
  * 文本、把进度映射到 StateFlow、MediaStore 落盘。
  *

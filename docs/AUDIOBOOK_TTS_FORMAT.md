@@ -6,7 +6,7 @@
 ## 1）`.tts` 格式定义
 
 `.tts` 是本 App 自定义的**纯文本**格式，不是音频文件。App 既能导入朗读，也能从 `.txt` 生成：
-听书页「txt 转 tts」调用 git submodule `txt-to-tts` 的 `tts_pipeline.py` 完成编码探测、
+听书页「txt 转 tts」调用本地 `txt-to-tts` 的 `tts_pipeline.py` 完成编码探测、
 批量注音与进度累计，App 自身只负责 SAF 选文件与 MediaStore 落盘；生成的 `.tts` 仍可交给
 agent 用同名 `-prompt.md` 校对后再导入。
 
@@ -107,4 +107,4 @@ Android 13+ 首次点播放时会请求 `POST_NOTIFICATIONS`；拒绝后声音�
 | `ui/pages/AudiobookPage.kt` | 书架、播放器、按行进度条、跳行对话框 |
 | `audiobook/TtsAnnotator.kt` | txt→tts 的 App 层流程：SAF 读、流式喂数据、MediaStore 落盘、进度映射 |
 | `frontend/TextFrontend.kt` | Kotlin ↔ 内嵌 Python 桥接：编码探测 / 行数计数器 / 注音会话 / 校对 prompt |
-| `python/tts_pipeline.py` | 来自 submodule `txt-to-tts`：编码探测、流式行数、批量注音、进度累计、prompt 文案 |
+| `python/tts_pipeline.py` | 来自本地 `txt-to-tts`：编码探测、流式行数、批量注音、进度累计、prompt 文案 |

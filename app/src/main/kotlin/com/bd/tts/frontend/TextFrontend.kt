@@ -262,7 +262,7 @@ object TextFrontend {
 }
 
 /** 校对 prompt 文案（原 tts_pipeline.py _FIX_PROMPT 结构，2026-12 语法改为前端主用的
- *  显示格式 字词(拼音)；submodule 侧仅作参考保留）。 */
+ *  显示格式 字词(拼音)；txt-to-tts 侧仅作参考保留）。 */
 private val FIX_PROMPT = """你是一名听书文本注音校对助手。我会发给你一本已经按「听书专用注音版」标注过的书籍文本，请逐句校对并修复其中的注音标注，然后把修正后的完整全文输出给我。
 
 ## 背景
