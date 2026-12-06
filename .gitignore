@@ -40,6 +40,8 @@ vendor/
 app/src/main/python/annotate_tts.py
 app/src/main/python/decide_pinyin.py
 app/src/main/python/large_pinyin_digits.tsv
+# Rust 引擎数据同理由 syncRustData 在 preBuild 时从 submodule 生成，不入库
+app/src/main/assets/tts_data/
 
 # 本机会话数据
 .workbuddy/

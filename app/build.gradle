@@ -22,14 +22,76 @@ tasks.register('syncRustData', Copy) {
     into "${projectDir}/src/main/assets/tts_data"
 }
 
+// ---- Rust 引擎 so：preBuild 时自动交叉编译 + 安装 ----
+// 此前 libtxttts.so 是手工交叉编译后提交进 jniLibs 的成品，改 Rust 后容易忘记重编。
+// 现在打 APK 自动编当前 submodule 的 Rust 源码，产物按 Kotlin 侧
+// System.loadLibrary("txttts") 要求的名字装进 jniLibs。
+def ndkVer = '29.0.13846066'              // 与下方 android.ndkVersion 同一个值
+def rustEngineDir = "${frontendDir}/rs_engine"
+def rustTarget = 'aarch64-linux-android'
+def rustSoBuilt = "${rustEngineDir}/target/${rustTarget}/release/libtxt_annotate_rs.so"
+
+// SDK 目录：CI 用 ANDROID_HOME，本机用 local.properties 的 sdk.dir。
+def sdkDir = System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+if (!sdkDir) {
+    def localProps = file("${rootDir}/local.properties")
+    if (localProps.exists()) {
+        def props = new Properties()
+        localProps.withInputStream { props.load(it) }
+        sdkDir = props.getProperty('sdk.dir')
+    }
+}
+if (!sdkDir) {
+    throw new GradleException('定位不到 Android SDK：请设置 ANDROID_HOME 或 local.properties 的 sdk.dir')
+}
+def llvmBin = "${sdkDir}/ndk/${ndkVer}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+if (!file("${llvmBin}/aarch64-linux-android21-clang").exists()) {
+    throw new GradleException("NDK 工具链缺失：${llvmBin}/aarch64-linux-android21-clang")
+}
+
+// cargo 优先环境变量 CARGO，其次 ~/.cargo/bin（GUI 启动 Gradle 时 PATH 常不带它），最后 PATH。
+def cargoCandidates = [System.getenv('CARGO'),
+                       "${System.getProperty('user.home')}/.cargo/bin/cargo", 'cargo']
+def cargoBin = cargoCandidates.find { c -> c && (c == 'cargo' || file(c).exists()) }
+if (!cargoBin) {
+    throw new GradleException('找不到 cargo：请安装 Rust 工具链或设置 CARGO 环境变量')
+}
+
+tasks.register('buildRustSo', Exec) {
+    group = 'build'
+    description = '用 Android NDK 交叉编译 txt-to-tts/rs_engine 的 cdylib'
+    workingDir rustEngineDir
+    environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', "${llvmBin}/aarch64-linux-android21-clang"
+    environment 'AR_aarch64_linux_android', "${llvmBin}/llvm-ar"
+    commandLine cargoBin, 'build', '--release', '--target', rustTarget, '--lib'
+    inputs.dir "${rustEngineDir}/src"
+    inputs.file "${rustEngineDir}/Cargo.toml"
+    inputs.file "${rustEngineDir}/Cargo.lock"
+    outputs.file rustSoBuilt
+    // 需要跳过时：./gradlew assembleDebug -PskipRustBuild（仍用 jniLibs 里现有 so）
+    onlyIf { !project.hasProperty('skipRustBuild') }
+}
+
+tasks.register('installRustSo', Copy) {
+    group = 'build'
+    description = '把交叉编译产物安装到 jniLibs/arm64-v8a/libtxttts.so'
+    dependsOn 'buildRustSo'
+    from rustSoBuilt
+    into "${projectDir}/src/main/jniLibs/arm64-v8a"
+    rename { 'libtxttts.so' }
+    onlyIf { !project.hasProperty('skipRustBuild') }
+}
+
 // preBuild 是 assemble/install/test 的统一前置，挂在这里保证所有构建路径都先同步；
 // 只按内容变化刷新，Copy 任务自带 up-to-date 检查。
-tasks.named('preBuild') { dependsOn 'syncRustData' }
+tasks.named('preBuild') { dependsOn 'syncRustData', 'installRustSo' }
 
-// Gradle 9 的隐式依赖校验：下游任务把 assets 当输入，syncRustData
-// 写它，必须显式声明依赖，否则报 "implicit dependency"。
+// Gradle 9 的隐式依赖校验：下游任务把 assets/jniLibs 当输入，syncRustData/installRustSo
+// 写它们，必须显式声明依赖，否则报 "implicit dependency"。
 tasks.matching { it.name.startsWith('merge') && it.name.endsWith('Assets') }
      .configureEach { dependsOn 'syncRustData' }
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('JniLibFolders') }
+     .configureEach { dependsOn 'installRustSo' }
 
 android {
     namespace 'com.bd.tts'
@@ -38,7 +100,7 @@ android {
 
     // 与本机实际装好的 NDK 对齐：ndk/27.0.12077973 只有 .installer 空壳，
     // ndk/29.0.13846066 (r29-beta3) 才是完整工具链（见 local.properties）。
-    ndkVersion "29.0.13846066"
+    ndkVersion ndkVer
 
     defaultConfig {
         applicationId "com.bd.tts"
