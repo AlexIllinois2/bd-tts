@@ -68,6 +68,11 @@ public final class Prefs {
     public boolean httpAutoStart(){ return sp.getBoolean("http_auto_start", false); }
     public Prefs httpAutoStart(boolean v){ sp.edit().putBoolean("http_auto_start", v).apply(); return this; }
 
+    // ---- 常驻保活 ---------------------------------------------------------------
+    /** 是否常驻：开机自启 + 引擎支持环境 / 引擎 / 注音前端常驻保活，默认开。 */
+    public boolean residentEnabled(){ return sp.getBoolean("resident_enabled", true); }
+    public Prefs residentEnabled(boolean v){ sp.edit().putBoolean("resident_enabled", v).apply(); return this; }
+
     public boolean autoUpdate() { return sp.getBoolean("auto_update", true); }
     public Prefs autoUpdate(boolean v){ sp.edit().putBoolean("auto_update", v).apply(); return this; }
     public int intervalHours()  { return sp.getInt("interval_h", 6); }

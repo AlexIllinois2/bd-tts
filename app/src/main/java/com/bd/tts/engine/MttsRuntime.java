@@ -58,12 +58,14 @@ public final class MttsRuntime {
     private Method mGetVersion;
     private volatile boolean ready;
     private String lastError = "";
+    /** PrepareEnvironment 返回的 TTNet/Cronet adapter：常驻持有，避免被 GC 后引擎失联。 */
+    private Object preparedEnv;
 
     // 常驻 engine：模型加载很慢（实测每次 create+init 约 0.5~3.5s），逐句重建
     // 就是句间隔的主要来源。同一音色 / 资源根复用 handle，只重设文本再 sendDirective。
     // 音色变化（或资源根变化）时销毁重建，保证用户选的音色真的生效。
     private Object cachedBridge;
-    private long cachedHandle = -1L;
+    private volatile long cachedHandle = -1L;
     private String cachedVoice = "";
     private String cachedVoiceRoot = "";
     private String cachedTextType = "";
@@ -92,6 +94,8 @@ public final class MttsRuntime {
 
     public String lastError() { return lastError; }
     public boolean isReady() { return ready; }
+    /** 常驻健康自检：dex/环境已就绪且引擎 handle 仍在（超时/报错会置 -1）。 */
+    public boolean isEngineWarm() { return ready && cachedHandle > 0; }
 
     /** 取消当前合成（收集 / 流式皆可）：waitDone 提前返回，剩余块不再转发，
      *  已转发的前缀块由调用方决定去留。无活跃合成时无害（下次调用会复位）。 */
@@ -148,6 +152,7 @@ public final class MttsRuntime {
             android.app.Application application = (app instanceof android.app.Application)
                     ? (android.app.Application) app : null;
             Object env = mPrepare.invoke(null, app, application);
+            preparedEnv = env;   // 强引用常驻：adapter 被回收会让后续引擎初始化失效
             Log.i(TAG, "PrepareEnvironment=" + env);
 
             ready = true;

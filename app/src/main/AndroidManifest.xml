@@ -6,6 +6,8 @@
          否则 JobScheduler.schedule() 抛 SecurityException。规则定时更新依赖它。 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 注音前端常驻：用户可在设置页把本应用加入电池优化白名单。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <!-- 旧版「直接路径」读取本地语音包时可能需要，普通 SAF 选择不需要。 -->
@@ -129,6 +131,17 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="com.bd.min.STREAM" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 注音前端常驻：开机 / 升级 / 自检广播拉起前端与引擎预热；自检走显式组件广播。 -->
+        <receiver
+            android:name=".resident.ResidentBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

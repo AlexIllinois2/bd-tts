@@ -40,6 +40,8 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 「注音前端常驻」默认开：进应用即拉起预热与自检（此时进程在前台，无广播限制）。
+        com.bd.tts.resident.ResidentKeeper.sync(this)
         // 用户勾选「随应用启动自动拉起」时，从 Activity 启动前台服务（满足后台启动限制）。
         if (com.bd.tts.util.Prefs.get(this).httpAutoStart()) {
             com.bd.tts.legado.LegadoHttpService.start(this)

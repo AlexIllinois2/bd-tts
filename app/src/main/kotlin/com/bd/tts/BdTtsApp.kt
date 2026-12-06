@@ -3,6 +3,8 @@ package com.bd.tts
 import android.app.Application
 import com.bd.tts.engine.EngineController
 import com.bd.tts.frontend.TextFrontend
+import com.bd.tts.resident.ResidentKeeper
+import com.bd.tts.util.Prefs
 
 /**
  * 应用入口：进程起来就把两条常驻链路都在后台预热好，别让第一次朗读吃冷启动。
@@ -20,5 +22,7 @@ class BdTtsApp : Application() {
         super.onCreate()
         TextFrontend.warmup(this)
         EngineController.get(this).warmupEngine()
+        // 常驻开启时额外挂上周期自检与 alarm 兜底（不新增前台服务）。
+        if (Prefs.get(this).residentEnabled()) ResidentKeeper.sync(this)
     }
 }

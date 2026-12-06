@@ -1,6 +1,10 @@
 package com.bd.tts.ui.pages
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +24,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.bd.tts.resident.ResidentKeeper
+import com.bd.tts.ui.SwitchRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +49,11 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
     var voice by remember(refresh) { mutableStateOf(prefs.voice()) }
     var voices by remember(refresh) { mutableStateOf(listOf(voice)) }
     var pickerOpen by remember { mutableStateOf(false) }
+    var resident by remember(refresh) { mutableStateOf(prefs.residentEnabled()) }
+    var batteryIgnored by remember(refresh) {
+        mutableStateOf((ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .isIgnoringBatteryOptimizations(ctx.packageName))
+    }
 
     // 进页面就枚举语音包里的音色，否则下拉只有当前一项，用户根本没法切换。
     LaunchedEffect(refresh) {
@@ -82,6 +93,36 @@ fun SourcePage(refresh: Int, toast: (String) -> Unit) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            SectionLabel("常驻")
+            GroupCard {
+                SwitchRow(
+                    icon = Icons.Default.Settings,
+                    title = "注音前端常驻",
+                    subtitle = "开机自启 · 引擎环境与引擎常驻（默认开）",
+                    checked = resident,
+                    onCheckedChange = { on ->
+                        resident = on
+                        prefs.residentEnabled(on)
+                        ResidentKeeper.sync(ctx)
+                        toast(if (on) "已开启：注音前端与引擎保持就绪" else "已关闭常驻")
+                    }
+                )
+                if (resident && !batteryIgnored) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        TextButton(onClick = {
+                            try {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                        .setData(Uri.parse("package:${ctx.packageName}"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) { toast("当前系统不支持直达电池优化设置") }
+                        }) { Text("加入电池优化白名单") }
+                    }
+                }
+            }
+        }
+
         item {
             SectionLabel("语音包")
             GroupCard {

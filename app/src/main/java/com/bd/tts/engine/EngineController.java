@@ -19,7 +19,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** 引擎生命周期：规则代数 → 资源根 → 引擎实例 → 后端选择 / 自动降级。 */
 public final class EngineController {
     private static volatile EngineController sInstance;
-    private static final AtomicBoolean engineWarmupStarted = new AtomicBoolean(false);
+    // 互斥而不是「只跑一次」：常驻自检会周期性复查，引擎 handle 因超时/报错被销毁后
+    // 还能重新预热；并发调用仍只跑一条 warmup 线程。
+    private static final AtomicBoolean engineWarmupRunning = new AtomicBoolean(false);
 
     private final Context app;
     private long handle = 0;
@@ -72,11 +74,11 @@ public final class EngineController {
      * （模型加载），一次性在后台做完。别的 app（系统 TTS / Legado）首次合成直接命中
      * 已就绪的引擎与资源根缓存，不再等 ~5s 冷启动。
      *
-     * 幂等，进程内只跑一次；失败只记日志、status 标未就绪，合成路径仍按原样重试，
-     * 不影响可用性。资源根解析本身带缓存，预热成功后首次合成也直接复用。
+     * 并发调用只跑一条预热线程；失败或 handle 被销毁后可再次调用重试，常驻服务
+     * 就靠这个做周期自检。失败只记日志、status 标未就绪，合成路径仍按原样重试。
      */
     public void warmupEngine() {
-        if (!engineWarmupStarted.compareAndSet(false, true)) return;
+        if (!engineWarmupRunning.compareAndSet(false, true)) return;
         Thread t = new Thread(() -> {
             try {
                 Prefs p = Prefs.get(app);
@@ -88,6 +90,8 @@ public final class EngineController {
             } catch (Throwable t2) {
                 status = "引擎预热未就绪（首次合成将重试）：" + t2.getMessage();
                 Log.w(TAG, "引擎预热失败：" + t2.getMessage());
+            } finally {
+                engineWarmupRunning.set(false);
             }
         }, "tts-engine-warmup");
         t.setDaemon(true);
