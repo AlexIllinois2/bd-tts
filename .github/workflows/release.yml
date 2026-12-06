@@ -32,6 +32,11 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      # .gitmodules 用 SSH URL；updateFrontendSubmodule 构建时还要 fetch，
+      # CI 没有 SSH key，改成走 HTTPS（checkout 已注入 token）。
+      - name: Use HTTPS for submodule fetch
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
       - name: Decode signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

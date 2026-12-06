@@ -10,10 +10,22 @@ plugins {
 // 首次启动由 RustBridge 释放到 filesDir 后装载。
 def frontendDir = "${rootDir}/txt-to-tts"
 
+// submodule 不手工锁版本：构建前把 txt-to-tts 跟到 .gitmodules 指定的分支（main）。
+// git 仓库本身必然存一个 gitlink 作为基线，但每次构建都会前移到远端最新提交。
+// 离线或用固定版本时用 -PskipSubmoduleUpdate 跳过。
+tasks.register('updateFrontendSubmodule', Exec) {
+    group = 'build'
+    description = '把 txt-to-tts submodule 更新到 .gitmodules 指定分支的最新提交'
+    workingDir rootDir
+    commandLine 'git', 'submodule', 'update', '--remote', '--init', 'txt-to-tts'
+    onlyIf { !project.hasProperty('skipSubmoduleUpdate') }
+}
+
 // Rust 引擎数据（约 24MB，dump_data.py 从 Python 管线最终状态导出的单一真相源）
 // 打进 APK assets，首次启动由 RustBridge 释放到 filesDir 再装载。
 def rustDataDir = "${frontendDir}/rs_engine/data"
 tasks.register('syncRustData', Copy) {
+    dependsOn 'updateFrontendSubmodule'
     description = '从 submodule txt-to-tts 复制 Rust 引擎数据文件到 app/src/main/assets/tts_data'
     from(rustDataDir) {
         include 'phrases.tsv', 'singles.tsv', 'freq.tsv', 'tags.tsv',
@@ -59,6 +71,7 @@ if (!cargoBin) {
 
 tasks.register('buildRustSo', Exec) {
     group = 'build'
+    dependsOn 'updateFrontendSubmodule'
     description = '用 Android NDK 交叉编译 txt-to-tts/rs_engine 的 cdylib'
     workingDir rustEngineDir
     environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', "${llvmBin}/aarch64-linux-android21-clang"
