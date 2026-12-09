@@ -15,7 +15,7 @@ if (!file(frontendDir).isDirectory()) {
 // 该目录由使用者自行维护（在目录内 git pull 即可更新），构建只读取当前检出内容，
 // 不再自动执行 git submodule update。
 
-// Rust 引擎数据（约 24MB，dump_data.py 从 Python 管线最终状态导出的单一真相源）
+// Rust 引擎数据（约 24MB，rs_engine/data/ 为手工维护的单一真相源）
 // 打进 APK assets，首次启动由 RustBridge 释放到 filesDir 再装载。
 def rustDataDir = "${frontendDir}/rs_engine/data"
 def rustDataNames = ['phrases.tsv', 'singles.tsv', 'freq.tsv', 'tags.tsv',
@@ -24,6 +24,8 @@ tasks.register('syncRustData', Copy) {
     description = '从本地 txt-to-tts 复制 Rust 引擎数据文件到 app/src/main/assets/tts_data'
     from(rustDataDir) { include rustDataNames }
     into "${projectDir}/src/main/assets/tts_data"
+    // 戳文件声明为输出：只删戳不改数据时也能重新生成，避免 APK 里缺戳。
+    outputs.file("${projectDir}/src/main/assets/tts_data/data_stamp.txt")
     // 内容哈希盖章：词典任何变化都会让 App 升级后重释放，不需要手工 bump versionCode。
     doLast {
         def md = java.security.MessageDigest.getInstance('SHA-256')
@@ -35,7 +37,9 @@ tasks.register('syncRustData', Copy) {
                 while ((n = s.read(buf)) != -1) { md.update(buf, 0, n) }
             }
         }
-        file("${destinationDir}/.stamp").text = md.digest().encodeHex().toString()
+        // 注意：AGP 打包 assets 时会丢掉以点开头的隐藏文件（.stamp 进不了 APK），
+        // 导致 Kotlin 侧永远读到空戳、升级后不再重新释放词典。必须用可见文件名。
+        file("${destinationDir}/data_stamp.txt").text = md.digest().encodeHex().toString()
     }
 }
 
@@ -43,7 +47,6 @@ tasks.register('syncRustData', Copy) {
 // 此前 libtxttts.so 是手工交叉编译后提交进 jniLibs 的成品，改 Rust 后容易忘记重编。
 // 现在打 APK 自动编本地前端目录的 Rust 源码，产物按 Kotlin 侧
 // System.loadLibrary("txttts") 要求的名字装进 jniLibs。
-def ndkVer = '29.0.13846066'              // 与下方 android.ndkVersion 同一个值
 def rustEngineDir = "${frontendDir}/rs_engine"
 def rustTarget = 'aarch64-linux-android'
 def rustSoBuilt = "${rustEngineDir}/target/${rustTarget}/release/libtxt_annotate_rs.so"
@@ -61,10 +64,31 @@ if (!sdkDir) {
 if (!sdkDir) {
     throw new GradleException('定位不到 Android SDK：请设置 ANDROID_HOME 或 local.properties 的 sdk.dir')
 }
-def llvmBin = "${sdkDir}/ndk/${ndkVer}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-if (!file("${llvmBin}/aarch64-linux-android21-clang").exists()) {
-    throw new GradleException("NDK 工具链缺失：${llvmBin}/aarch64-linux-android21-clang")
+
+// NDK 版本不写死：优先读 gradle.properties 的 android.ndkVersion / ndkVersion 作为覆盖，
+// 否则扫描 SDK 里装了可用 aarch64 clang 的 NDK，取版本号最高的一份。
+// 升级 NDK 只需 sdkmanager 装新版，不必改 build.gradle；只认真实可用的工具链，
+// 避免踩到只有 .installer 空壳的 revision。
+def clangRel = 'toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang'
+def ndkRoot = file("${sdkDir}/ndk")
+def ndkVer = (project.findProperty('android.ndkVersion') ?: project.findProperty('ndkVersion'))?.toString()
+if (ndkVer) {
+    if (!file("${ndkRoot}/${ndkVer}/${clangRel}").exists()) {
+        throw new GradleException("ndkVersion=${ndkVer} 对应的 NDK 工具链缺失：${ndkRoot}/${ndkVer}/${clangRel}")
+    }
+} else {
+    def installed = ndkRoot.isDirectory()
+            ? (ndkRoot.listFiles() ?: []).findAll { d -> d.isDirectory() && file("${d}/${clangRel}").exists() }
+            : []
+    if (!installed) {
+        throw new GradleException("在 ${ndkRoot} 下找不到带 ${clangRel} 的 NDK：请用 sdkmanager 安装 NDK，或在 gradle.properties 指定 ndkVersion")
+    }
+    // 目录名形如 29.0.14206865；List 的 <=> 按数字段逐段比较，正好是版本序。
+    def verParts = { String s -> s.tokenize('.').collect { it.isInteger() ? it.toInteger() : 0 } }
+    ndkVer = installed.sort { a, b -> verParts(a.name) <=> verParts(b.name) }.last().name
+    logger.lifecycle("自动探测到 NDK ${ndkVer}（${ndkRoot}/${ndkVer}）；可在 gradle.properties 用 ndkVersion 覆盖")
 }
+def llvmBin = "${ndkRoot}/${ndkVer}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 // cargo 优先环境变量 CARGO，其次 ~/.cargo/bin（GUI 启动 Gradle 时 PATH 常不带它），最后 PATH。
 def cargoCandidates = [System.getenv('CARGO'),
@@ -115,8 +139,7 @@ android {
     // Compose BOM 2025.10.00 / activity-compose 1.11.0 需要 36；本机 SDK 已装 android-36。
     compileSdk 36
 
-    // 与本机实际装好的 NDK 对齐：ndk/27.0.12077973 只有 .installer 空壳，
-    // ndk/29.0.13846066 (r29-beta3) 才是完整工具链（见 local.properties）。
+    // 版本来自上方自动探测（或 gradle.properties 的 ndkVersion），不在此写死。
     ndkVersion ndkVer
 
     defaultConfig {
@@ -135,7 +158,8 @@ android {
     externalNativeBuild {
         cmake {
             path "src/main/jni/CMakeLists.txt"
-            version "3.22.1"
+            // 不写 version：用 AGP 默认的 CMake（本机 SDK 装哪个版本就用哪个），
+            // CMakeLists.txt 的 cmake_minimum_required 保证最低版本要求。
         }
     }
 

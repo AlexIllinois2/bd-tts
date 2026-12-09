@@ -108,17 +108,17 @@ midu-tts/
 
 ## 2）构建
 
-以下按**本机 Linux 环境**实测填好，配置都在工程里，换机器只需改 `local.properties`
-和 `app/build.gradle` 的 `ndkVersion`：
+以下按**本机 Linux 环境**实测填好，配置都在工程里。换机器只需改 `local.properties`
+的 `sdk.dir`；NDK 版本由构建脚本从 SDK 自动探测（见下），无需改 `build.gradle`。
 
 | 组件 | 本机实际值 |
 |---|---|
 | JDK | Temurin 17.0.20，`/usr/lib/jvm/java-17-temurin-jdk`（`java` 指向 17；PATH 里的 `javac` 是 25，Gradle 用 JVM 内置 compiler，不受影响） |
 | Android SDK | `/home/v/Android/Sdk` —— `local.properties` 的 `sdk.dir`，该文件不入库 |
 | Platform / Build-Tools | `android-36` / `36.0.0`（另装了 34 / 35 / 37.0、30.0.3 / 34 / 35） |
-| NDK | `29.0.13846066` (r29-beta3)。**`ndk/27.0.12077973` 只有 `.installer` 空壳，不能用** |
-| CMake | `3.22.1`（含 ninja） |
-| Gradle / AGP / Kotlin | 9.6.0 / 9.5.3 / 2.3.10（AGP 9 内置 Kotlin，不再用 kotlin-android 插件；9.5.x 是 Chaquopy 17.2 支持上限） |
+| NDK | 自动探测：取 SDK 里带可用 aarch64 clang 的最高版本（本机当前 `29.0.14206865`）。**`ndk/27.0.12077973` 只有 `.installer` 空壳，会被自动跳过**；如需钉版本，在 `gradle.properties` 写 `ndkVersion=...` |
+| CMake | 不写死，用 AGP 9.5.3 默认的 `3.22.1`（含 ninja） |
+| Gradle / AGP / Kotlin | 9.9.3 / 9.5.3 / 2.3.10（AGP 9 内置 Kotlin，不再用 kotlin-android 插件；9.5.x 是 Chaquopy 17.2 支持上限） |
 | Compose | BOM 2025.10.00 / material3 1.4.0 |
 | 注音前端构建依赖 | Chaquopy 17.2.0（app 内嵌 CPython 3.13）；**构建机需 Python 3.13 + pip**，大小版本必须与 app 一致，首次构建联网拉 pypinyin；jieba 0.42.1 已 vendor 进 src/main/python/jieba/（Chaquopy pip 不支持 sdist） |
 
@@ -141,11 +141,12 @@ python3 scripts/prepare_vendor.py --verify   # 只按 MANIFEST.md5 对账原件
 # 只改 Kotlin/Java 时的快速校验：./gradlew :app:compileDebugKotlin
 ```
 
-SDK 组件缺失时用本机 cmdline-tools 补装（版本要与上表一致）：
+SDK 组件缺失时用本机 cmdline-tools 补装（NDK 装哪个版本都行，构建脚本会自动探测
+SDK 里带完整 clang 的最高版本；CMake 用 AGP 9.5.3 默认的 3.22.1）：
 
 ```bash
 "$ANDROID_HOME/cmdline-tools/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
-    "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13846066" "cmake;3.22.1"
+    "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
 ```
 
 > 构建时可能打印 `[CXX5304] This version only understands SDK XML versions up to 3 ...`：

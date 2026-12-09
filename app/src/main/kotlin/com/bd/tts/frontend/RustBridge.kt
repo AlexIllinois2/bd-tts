@@ -133,14 +133,18 @@ object RustBridge {
      */
     private fun materializeData(context: Context): File? = try {
         val outDir = File(context.filesDir, "tts_data")
-        val stamp = File(outDir, ".stamp")
+        // 戳文件不能用点开头：AGP 打包 assets 会过滤隐藏文件，旧版 ".stamp"
+        // 从未进过 APK，Kotlin 侧一直读到空戳，升级后词典数据不会重新释放。
+        val stamp = File(outDir, "data_stamp.txt")
         val mark = try {
-            context.assets.open("tts_data/.stamp").bufferedReader().use { it.readText().trim() }
+            context.assets.open("tts_data/data_stamp.txt").bufferedReader().use { it.readText().trim() }
         } catch (t: Throwable) {
-            ""   // 老包没有 .stamp：与 filesDir 里的盖章不等，强制重释放一次
+            ""   // 老包没有戳文件：下面强制重释放一次
         }
         val complete = DATA_FILES.all { File(outDir, it).isFile }
-        if (!stamp.exists() || stamp.readText().trim() != mark || !complete) {
+        // mark 为空说明 APK 内没有戳文件（老包/构建异常），必须每次重释放，
+        // 否则 filesDir 里的旧词典会一直盖住新数据。
+        if (mark.isEmpty() || !stamp.exists() || stamp.readText().trim() != mark || !complete) {
             outDir.mkdirs()
             for (name in DATA_FILES) {
                 context.assets.open("tts_data/$name").use { input ->
