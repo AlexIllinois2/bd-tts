@@ -9,6 +9,8 @@ local.properties
 __pycache__/
 *.pyc
 
+/txt-to-tts
+
 # prepare_vendor.py 生成的厂商原件（不外传、不入库）
 # 大件音色已移除；patched speech_license.licbag 仅本机保留，不入库。
 app/src/main/jniLibs/arm64-v8a/*.so
@@ -37,7 +39,6 @@ vendor/
 
 # 注音前端源项目：仅本机放置，主仓库不跟踪（也不再是 submodule）
 # 发音/词典只改 txt-to-tts 自身，更新时在该目录内自行 git pull
-txt-to-tts/
 
 # 注音前端运行时核心文件：构建前从本地 txt-to-tts 复制，不在此维护副本
 app/src/main/python/annotate_tts.py
